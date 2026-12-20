@@ -51,6 +51,144 @@ window.CW.views = (function () {
   /* ---------------- 事件完整標題浮層 ---------------- */
   let tipEl = null;
   let tipTimer = null;
+  let dragCopyHintEl = null;
+  let dragTooltipEl = null;
+  let dragCopySourceEl = null;
+  let dragCopyTargetEl = null;
+  let dragCopyX = 0;
+  let dragCopyY = 0;
+  let dragTargetKey = '';
+  let dragCancelled = false;
+
+  function setDragCopyHint(on, x, y) {
+    if (!on) {
+      if (dragCopyHintEl) {
+        dragCopyHintEl.remove();
+        dragCopyHintEl = null;
+      }
+      return;
+    }
+    if (!dragCopyHintEl) {
+      dragCopyHintEl = document.createElement('div');
+      dragCopyHintEl.className = 'drag-copy-hint';
+      dragCopyHintEl.textContent = '+';
+      dragCopyHintEl.title = T.copyEvent;
+      document.body.appendChild(dragCopyHintEl);
+    }
+    dragCopyHintEl.style.left = `${Math.round(Number(x) || 0) + 14}px`;
+    dragCopyHintEl.style.top = `${Math.round(Number(y) || 0) + 14}px`;
+  }
+
+  function positionDragTooltip(x, y) {
+    if (!dragTooltipEl) return;
+    const pad = 8;
+    const gap = 14;
+    const w = dragTooltipEl.offsetWidth;
+    const h = dragTooltipEl.offsetHeight;
+    let left = x + gap;
+    let top = y + gap;
+    if (left + w > window.innerWidth - pad) left = x - w - gap;
+    if (top + h > window.innerHeight - pad) top = y - h - gap;
+    left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
+    top = Math.max(pad, Math.min(top, window.innerHeight - h - pad));
+    dragTooltipEl.style.left = `${Math.round(left)}px`;
+    dragTooltipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function updateDragTooltip(copy, x, y) {
+    if (!dragCopySourceEl || !dragTargetKey) return;
+    if (!dragTooltipEl) {
+      dragTooltipEl = document.createElement('div');
+      dragTooltipEl.className = 'drag-tooltip';
+      document.body.appendChild(dragTooltipEl);
+    }
+    const label = copy ? (T.dragCopyTo || '複製到') : (T.dragMoveTo || '移動到');
+    dragTooltipEl.textContent = `${label} ${dragTargetKey}`;
+    positionDragTooltip(x, y);
+  }
+
+  function updateDragCopyState(copy, x, y) {
+    if (Number.isFinite(x)) dragCopyX = x;
+    if (Number.isFinite(y)) dragCopyY = y;
+    setDragCopyHint(copy, dragCopyX, dragCopyY);
+    if (dragCopySourceEl) dragCopySourceEl.classList.toggle('copy-drag', copy);
+    if (dragCopyTargetEl) dragCopyTargetEl.classList.toggle('copy-target', copy);
+    updateDragTooltip(copy, dragCopyX, dragCopyY);
+  }
+
+  function cleanupDragVisuals() {
+    if (dragCopySourceEl) dragCopySourceEl.classList.remove('dragging', 'copy-drag');
+    if (dragCopyTargetEl) dragCopyTargetEl.classList.remove('drop-target', 'copy-target');
+    if (dragTooltipEl) {
+      dragTooltipEl.remove();
+      dragTooltipEl = null;
+    }
+    dragCopySourceEl = null;
+    dragCopyTargetEl = null;
+    dragTargetKey = '';
+    setDragCopyHint(false);
+  }
+
+  function bindEventDrag(el, ev) {
+    const canDrag = ev.sourceType !== 'ics';
+    el.draggable = canDrag;
+    if (!canDrag) return;
+
+    el.addEventListener('dragstart', (e) => {
+      hideTip();
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/plain', JSON.stringify({
+        id: ev.id,
+        key: ev.key || '',
+        calendarId: ev.calendarId || '',
+        accountId: ev.accountId || '',
+        sourceType: ev.sourceType || '',
+        recurringEventId: ev.recurringEventId || null,
+        allDay: Boolean(ev.allDay),
+        start: ev.start,
+        end: ev.end
+      }));
+      el.classList.add('dragging');
+      dragCancelled = false;
+      dragTargetKey = String(ev.start).slice(0, 10);
+      dragCopySourceEl = el;
+      dragCopyX = e.clientX;
+      dragCopyY = e.clientY;
+      if (window.api.win.setDragging) window.api.win.setDragging(true);
+      updateDragCopyState(Boolean(e.ctrlKey));
+    });
+
+    el.addEventListener('drag', (e) => {
+      const copy = Boolean(e.ctrlKey);
+      updateDragCopyState(copy, e.clientX, e.clientY);
+      if (window.api.win.setModifiers) {
+        window.api.win.setModifiers({ ctrl: copy, alt: Boolean(e.altKey) });
+      }
+      if (e.dataTransfer) e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+    });
+
+    el.addEventListener('dragend', () => {
+      cleanupDragVisuals();
+      closeMorePopover();
+      if (window.api.win.setDragging) window.api.win.setDragging(false);
+    });
+  }
+
+  function onDragModifierChange(e) {
+    if (!dragCopySourceEl) return;
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      dragCancelled = true;
+      cleanupDragVisuals();
+      closeMorePopover();
+      if (window.api.win.setDragging) window.api.win.setDragging(false);
+      return;
+    }
+    if (e.key === 'Control' || e.key === 'Alt') updateDragCopyState(Boolean(e.ctrlKey));
+  }
+  window.addEventListener('keydown', onDragModifierChange, true);
+  window.addEventListener('keyup', onDragModifierChange, true);
 
   function hideTip() {
     clearTimeout(tipTimer);
@@ -214,17 +352,7 @@ window.CW.views = (function () {
       handlers.onEventClick(ev);
     });
 
-    el.addEventListener('dragstart', (e) => {
-      hideTip();
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', JSON.stringify({
-        id: ev.id,
-        calendarId: ev.calendarId,
-        recurringEventId: ev.recurringEventId || null
-      }));
-      el.classList.add('dragging');
-    });
-    el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    bindEventDrag(el, ev);
 
     return el;
   }
@@ -252,11 +380,13 @@ window.CW.views = (function () {
   }
 
   function scheduleMoreClose(delay) {
+    if (dragCopySourceEl) return;
     cancelMoreClose();
     moreCloseTimer = setTimeout(() => { moreCloseTimer = null; closeMorePopover(); }, delay || 360);
   }
 
   function closeMorePopover() {
+    if (dragCopySourceEl) return;
     cancelMoreClose();
     if (morePop) { morePop.remove(); morePop = null; }
     if (moreTrack) {
@@ -270,6 +400,7 @@ window.CW.views = (function () {
   }
 
   function onMoreOutside(e) {
+    if (dragCopySourceEl) return;
     if (morePop && !morePop.contains(e.target)) closeMorePopover();
   }
 
@@ -340,6 +471,7 @@ window.CW.views = (function () {
         closeMorePopover();
         handlers.onEventClick(ev);
       });
+      bindEventDrag(row, ev);
       body.appendChild(row);
     });
     pop.appendChild(body);
@@ -544,15 +676,31 @@ window.CW.views = (function () {
 
       cell.addEventListener('dragover', (e) => {
         e.preventDefault();
+        const copy = Boolean(e.ctrlKey);
+        if (dragCopyTargetEl && dragCopyTargetEl !== cell) {
+          dragCopyTargetEl.classList.remove('drop-target', 'copy-target');
+        }
+        dragCopyTargetEl = cell;
+        dragTargetKey = key;
         cell.classList.add('drop-target');
+        cell.classList.toggle('copy-target', copy);
+        updateDragTooltip(copy, e.clientX, e.clientY);
+        if (e.dataTransfer) e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
       });
-      cell.addEventListener('dragleave', () => cell.classList.remove('drop-target'));
+      cell.addEventListener('dragleave', () => {
+        if (dragCopyTargetEl === cell) dragCopyTargetEl = null;
+        cell.classList.remove('drop-target', 'copy-target');
+      });
       cell.addEventListener('drop', (e) => {
         e.preventDefault();
-        cell.classList.remove('drop-target');
+        const copy = Boolean(e.ctrlKey);
+        cleanupDragVisuals();
+        closeMorePopover();
+        if (window.api.win.setDragging) window.api.win.setDragging(false);
+        if (dragCancelled) return;
         let payload;
         try { payload = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; }
-        if (payload && payload.id) handlers.onEventDrop(payload, key);
+        if (payload && payload.id) handlers.onEventDrop(payload, key, { copy });
       });
 
       frag.appendChild(cell);

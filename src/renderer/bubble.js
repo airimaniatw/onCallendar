@@ -230,7 +230,7 @@
         events = (await window.api.gcal.events({
           timeMin: start.toISOString(),
           timeMax: end.toISOString(),
-          calendarIds: ids.length ? ids : (cals || []).map((c) => c.key || c.id),
+          calendarIds: ids,
           maxPages: 4
         })) || [];
       }

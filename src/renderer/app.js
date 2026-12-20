@@ -18,10 +18,14 @@
     searchKw: '',
     searchRange: 'current',
     searchHits: [],
-    searchLoaded: 0
+    searchLoaded: 0,
+    undoStack: []
   };
 
   const els = {};
+  let undoBusy = false;
+  /* ?????1 = ??????????? >1 ????? N ?? */
+  const UNDO_MAX_ENTRIES = 1;
   state.status = { key: 'ready', args: [] };
   state.syncHint = { key: '', args: [] };
   const $ = (id) => document.getElementById(id);
@@ -63,9 +67,130 @@
     return value == null ? '' : String(value);
   }
 
+  function setReceiptStatus(key, undo, ...args) {
+    state.status = { key, args, undo: undo || null };
+    renderStatus();
+  }
+
+  function pushUndo(action) {
+    if (!action) return;
+    if (action.key) {
+      state.undoStack = state.undoStack.filter((item) => item.key !== action.key);
+    }
+    state.undoStack.push(action);
+    if (UNDO_MAX_ENTRIES > 0 && state.undoStack.length > UNDO_MAX_ENTRIES) {
+      state.undoStack.splice(0, state.undoStack.length - UNDO_MAX_ENTRIES);
+    }
+  }
+
+  function undoErrorKey(err) {
+    const m = String((err && (err.message || err)) || '');
+    if (/OAuth Client ID|client[_ ]?id|not configured|尚未設定|未設定/i.test(m)) return 'undoFailedClientId';
+    if (/Resource has been deleted|\b404\b|not found|no longer exists|已不存在/i.test(m)) return 'undoFailedNotFound';
+    if (/Missing event identifier|缺少事件識別/i.test(m)) return 'undoFailedMissing';
+    return 'undoFailedGeneric';
+  }
+
+  function clearSyncHintForError() {
+    state.syncHint = { key: '', args: [] };
+  }
+
+  function assertApiOk(res, fallback) {
+    if (res && res.ok === false) throw new Error(res.error || fallback || 'API error');
+    return res;
+  }
+
+  function createdEventRef(res, fallbackCalendarId, fallbackAccountId) {
+    const rawId = res && (res.eventId || res.id);
+    return {
+      eventId: rawId ? String(rawId) : '',
+      calendarId: (res && (res.calendarId || res.key)) || fallbackCalendarId || '',
+      accountId: (res && res.accountId) || fallbackAccountId || ''
+    };
+  }
+
+  function eventBody(ev) {
+    const body = {
+      summary: ev.title || '',
+      location: ev.location || '',
+      description: ev.description || ''
+    };
+    if (ev.allDay) {
+      body.start = { date: String(ev.start).slice(0, 10), dateTime: null, timeZone: null };
+      body.end = { date: String(ev.end).slice(0, 10), dateTime: null, timeZone: null };
+    } else {
+      const tz = DU.localTimeZone();
+      body.start = { dateTime: DU.toGoogleDateTime(new Date(ev.start)), timeZone: tz, date: null };
+      body.end = { dateTime: DU.toGoogleDateTime(new Date(ev.end)), timeZone: tz, date: null };
+    }
+    if (Array.isArray(ev.recurrence) && ev.recurrence.length) body.recurrence = ev.recurrence.slice();
+    return body;
+  }
+
+  async function removeCreatedEvent(ref) {
+    if (!ref || !ref.eventId) throw new Error(T.undoMissingEventId || '缺少事件識別，無法復原');
+    assertApiOk(await API.remove({ calendarId: ref.calendarId, accountId: ref.accountId, eventId: ref.eventId }), T.undoFailed ? T.undoFailed('') : '');
+  }
+
+  async function undoLastChange() {
+    if (undoBusy) return;
+    const action = state.undoStack[state.undoStack.length - 1];
+    if (!action) {
+      setStatus('nothingToUndo');
+      return;
+    }
+    undoBusy = true;
+    setStatus('undoing');
+    try {
+      await action.run();
+      state.undoStack.pop();
+      API.clearRangeCache();
+      await refreshEvents();
+      const left = state.undoStack.length;
+      if (left) setReceiptStatus('undoneMore', state.undoStack[left - 1], left);
+      else setStatus('undone');
+    } catch (err) {
+      console.error('[undo] failed', err);
+      if (err && err.stack) console.error(err.stack);
+      const key = undoErrorKey(err);
+      clearSyncHintForError();
+      if (key === 'undoFailedNotFound') {
+        const idx = state.undoStack.lastIndexOf(action);
+        if (idx >= 0) state.undoStack.splice(idx, 1);
+        API.clearRangeCache();
+        try {
+          await refreshEvents();
+        } catch (refreshErr) {
+          console.error('[undo] refresh after missing event failed', refreshErr);
+        }
+        clearSyncHintForError();
+        const left = state.undoStack.length;
+        if (left) setReceiptStatus('undoFailedNotFoundMore', state.undoStack[left - 1], left);
+        else setStatus('undoFailedNotFound');
+      } else {
+        setReceiptStatus(key, action);
+      }
+    } finally {
+      undoBusy = false;
+      renderStatus();
+    }
+  }
+
   function renderStatus() {
+    const undo = state.status && state.status.undo;
     if (els.statusText) els.statusText.textContent = statusTextOf(state.status);
     if (els.syncHint) els.syncHint.textContent = statusTextOf(state.syncHint);
+    if (els.statusUndo) {
+      els.statusUndo.hidden = !undo;
+      els.statusUndo.disabled = undoBusy || !undo;
+      if (undo) {
+        els.statusUndo.textContent = `↺ [${T.undo || '復原'}]`;
+        els.statusUndo.title = T.undoTip || '';
+      }
+    }
+    if (els.statusSep) {
+      els.statusSep.hidden = !undo || !(els.syncHint && els.syncHint.textContent);
+    }
   }
 
   async function copyStatusText() {
@@ -307,14 +432,24 @@
 
   async function doCreate(result, statusKey = 'created') {
     try {
-      await API.create({
-        calendarId: result.value ? result.value.calendarId : result.values.calendarId,
-        accountId: result.value ? result.value.accountId : result.values.accountId,
+      const calendarId = result.value ? result.value.calendarId : result.values.calendarId;
+      const accountId = result.value ? result.value.accountId : result.values.accountId;
+      const res = assertApiOk(await API.create({
+        calendarId,
+        accountId,
         event: result.body
-      });
+      }), T.createFailed ? T.createFailed('') : '');
       API.clearRangeCache();
       await refreshEvents();
-      setStatus(statusKey);
+      const title = String((result.body && result.body.summary) || T.untitledEvent || '');
+      const ref = createdEventRef(res, calendarId, accountId);
+      if (ref.eventId) {
+        const action = { key: `event:${calendarId}:${ref.eventId}`, run: () => removeCreatedEvent(ref) };
+        pushUndo(action);
+        setReceiptStatus(statusKey === 'copiedEvent' ? 'copyReceipt' : 'createdReceipt', action, title);
+      } else {
+        setStatus(statusKey === 'copiedEvent' ? 'copyNoUndo' : 'createNoUndo', title);
+      }
       return { ok: true };
     } catch (err) {
       const m = String(err.message || err);
@@ -327,11 +462,17 @@
 
   async function doUpdate(ev, body) {
     try {
+      const calendarId = ev.key || ev.calendarId;
       const targetId = ev.recurringEventId || ev.id;
-      await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: targetId, patch: body });
+      const before = ev.recurringEventId
+        ? await API.getOne({ calendarId, accountId: ev.accountId, eventId: ev.recurringEventId })
+        : ev;
+      assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: targetId, patch: body }), T.saveFailed ? T.saveFailed('') : '');
       API.clearRangeCache();
       await refreshEvents();
-      setStatus('saved');
+      const action = { key: `event:${calendarId}:${targetId}`, run: async () => assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: targetId, patch: eventBody(before) }), T.saveFailed ? T.saveFailed('') : '') };
+      pushUndo(action);
+      setReceiptStatus('updatedReceipt', action, String((body && body.summary) || before.title || T.untitledEvent || ''));
     } catch (err) {
       setStatus('saveFailed', String(err.message || err));
     }
@@ -339,33 +480,93 @@
 
   async function doDelete(ev) {
     try {
+      const calendarId = ev.key || ev.calendarId;
       const targetId = ev.recurringEventId || ev.id;
-      await API.remove({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: targetId });
+      const before = ev.recurringEventId
+        ? await API.getOne({ calendarId, accountId: ev.accountId, eventId: ev.recurringEventId })
+        : ev;
+      assertApiOk(await API.remove({ calendarId, accountId: ev.accountId, eventId: targetId }), T.deleteFailed ? T.deleteFailed('') : '');
       API.clearRangeCache();
       await refreshEvents();
-      setStatus('deleted');
+      const action = { key: `event:${calendarId}:${targetId}`, run: async () => assertApiOk(await API.create({ calendarId, accountId: ev.accountId, event: eventBody(before) }), T.createFailed ? T.createFailed('') : '') };
+      pushUndo(action);
+      setReceiptStatus('deletedReceipt', action, String(before.title || ev.title || T.untitledEvent || ''));
     } catch (err) {
       setStatus('deleteFailed', String(err.message || err));
     }
   }
 
-  async function handleEventDrop(payload, targetKey) {
+  async function handleEventDrop(payload, targetKey, options = {}) {
     const ev = API.store.events.find((e) => e.id === payload.id);
-    if (!ev || ev.sourceType === 'ics') return;
+    if (!ev) return;
+    if (options.copy) {
+      const cal = (API.store.calendars || []).find((c) => (c.key || c.id) === (ev.key || ev.calendarId));
+      if (cal && cal.writable === false) {
+        setStatus('copyUnsupported');
+        return;
+      }
+    }
+    if (ev.sourceType === 'ics') {
+      if (options.copy) setStatus('copyUnsupported');
+      return;
+    }
     const oldStart = DU.toDate(ev.start, ev.allDay);
     const delta = DU.daysBetween(oldStart, DU.parseYmd(targetKey));
     if (!delta) return;
 
+    const calendarId = ev.key || ev.calendarId;
+    const title = String(ev.title || T.untitledEvent || '');
     try {
-      if (ev.recurringEventId) {
-        if (!window.confirm(T.confirmMoveInstance)) return;
-        await moveSingleInstance(ev, delta);
-      } else {
-        await moveWholeEvent(ev, delta);
+      if (options.copy) {
+        const res = await copyEvent(ev, delta);
+        API.clearRangeCache();
+        await refreshEvents();
+        const ref = createdEventRef(res, calendarId, ev.accountId);
+        if (ref.eventId) {
+          const action = { key: `event:${ref.calendarId}:${ref.eventId}`, run: () => removeCreatedEvent(ref) };
+          pushUndo(action);
+          setReceiptStatus(ev.recurringEventId ? 'copyRecurringReceipt' : 'copyReceipt', action, title, targetKey);
+        } else {
+          setStatus('copyNoUndo', title);
+        }
+        return;
       }
+      if (ev.recurringEventId) {
+        const answer = await window.api.ui.confirm(T.confirmMoveInstance, {
+          okText: T.confirm || '確認',
+          cancelText: T.cancel || '取消'
+        });
+        if (!answer.ok) return;
+        const moved = await moveSingleInstance(ev, delta);
+        API.clearRangeCache();
+        await refreshEvents();
+        const ref = createdEventRef(moved && moved.created, calendarId, ev.accountId);
+        if (ref.eventId) {
+          const action = {
+            key: `event:${calendarId}:${ev.recurringEventId}`,
+            run: async () => {
+              await removeCreatedEvent(ref);
+              assertApiOk(await API.update({
+                calendarId,
+                accountId: ev.accountId,
+                eventId: ev.recurringEventId,
+                patch: { recurrence: moved.originalRecurrence }
+              }), T.saveFailed ? T.saveFailed('') : '');
+            }
+          };
+          pushUndo(action);
+          setReceiptStatus('moveReceipt', action, title, targetKey);
+        } else {
+          setStatus('moveNoUndo', title, targetKey);
+        }
+        return;
+      }
+      await moveWholeEvent(ev, delta);
       API.clearRangeCache();
       await refreshEvents();
-      setStatus('saved');
+      const action = { key: `event:${calendarId}:${ev.id}`, run: async () => assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: ev.id, patch: eventBody(ev) }), T.saveFailed ? T.saveFailed('') : '') };
+      pushUndo(action);
+      setReceiptStatus('moveReceipt', action, title, targetKey);
     } catch (err) {
       setStatus('saveFailed', String(err.message || err));
     }
@@ -380,19 +581,20 @@
       patch.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone(), date: null };
       patch.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone(), date: null };
     }
-    await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.id, patch });
+    assertApiOk(await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.id, patch }), T.saveFailed ? T.saveFailed('') : '');
   }
 
   async function moveSingleInstance(ev, delta) {
     const series = await API.getOne({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.recurringEventId });
     const recurrence = Array.isArray(series.recurrence) ? series.recurrence.slice() : [];
+    const originalRecurrence = recurrence.slice();
     const base = DU.toDate(ev.start, ev.allDay);
     const ymd = DU.ymd(base).replace(/-/g, '');
     const exdate = ev.allDay
       ? `EXDATE;VALUE=DATE:${ymd}`
       : `EXDATE:${ymd}T${DU.hm(base).replace(':', '')}00`;
     if (!recurrence.includes(exdate)) recurrence.push(exdate);
-    await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.recurringEventId, patch: { recurrence } });
+    assertApiOk(await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.recurringEventId, patch: { recurrence } }), T.saveFailed ? T.saveFailed('') : '');
 
     const body = { summary: ev.title, location: ev.location, description: ev.description };
     if (ev.allDay) {
@@ -402,7 +604,21 @@
       body.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone() };
       body.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone() };
     }
-    await API.create({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, event: body });
+    const created = assertApiOk(await API.create({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, event: body }), T.createFailed ? T.createFailed('') : '');
+    return { created, originalRecurrence };
+  }
+
+  async function copyEvent(ev, delta) {
+    const body = { summary: ev.title, location: ev.location, description: ev.description };
+    if (ev.reminders) body.reminders = ev.reminders;
+    if (ev.allDay) {
+      body.start = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.start), delta)), dateTime: null, timeZone: null };
+      body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.end), delta)), dateTime: null, timeZone: null };
+    } else {
+      body.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone(), date: null };
+      body.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone(), date: null };
+    }
+    return assertApiOk(await API.create({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, event: body }), T.createFailed ? T.createFailed('') : '');
   }
 
   function handleMore(rest) {
@@ -410,7 +626,9 @@
       const s = DU.toDate(e.start, e.allDay);
       return `· ${e.allDay ? T.allDay : DU.hm(s)} ${e.title}`;
     }).join('\n');
-    window.alert(T.moreEventsAlert(rest.length, names));
+    window.api.ui.alert(T.moreEventsAlert(rest.length, names), {
+      okText: T.close || '關閉'
+    }).catch(() => {});
   }
 
   async function handleWeekClick(day) {
@@ -788,6 +1006,13 @@
       if (isSettingsModalOpen()) return;
       const focused = e.target;
       if (focused && focused.closest && focused.closest('.modal, .popover, .confirm-mask, input, textarea, select, [contenteditable="true"]')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(e.key).toLowerCase() === 'z') {
+        if (undoBusy || state.undoStack.length) {
+          e.preventDefault();
+          if (!undoBusy) undoLastChange();
+        }
+        return;
+      }
       if (e.key === 'Escape' || e.key === 'Esc') {
         if (document.querySelector('.modal, .popover, .confirm-mask')) return;
         if (state.settings.appearance.escUnpin === false) return;
@@ -979,6 +1204,20 @@
     els.btnRefresh = $('btn-refresh');
     els.syncHint = $('sync-hint');
     els.statusBar = $('statusbar');
+    els.statusUndo = document.createElement('button');
+    els.statusUndo.type = 'button';
+    els.statusUndo.className = 'status-undo';
+    els.statusUndo.hidden = true;
+    els.statusUndo.addEventListener('click', undoLastChange);
+    if (els.statusText) els.statusText.after(els.statusUndo);
+    if (els.statusUndo && els.statusUndo.parentNode) {
+      els.statusSep = document.createElement('span');
+      els.statusSep.className = 'status-sep';
+      els.statusSep.textContent = '*';
+      els.statusSep.setAttribute('aria-hidden', 'true');
+      els.statusSep.hidden = true;
+      els.statusUndo.after(els.statusSep);
+    }
     if (els.statusBar) {
       els.statusCopied = document.createElement('span');
       els.statusCopied.className = 'hint status-copied';
@@ -1016,6 +1255,26 @@
         if (state.settings) {
           state.settings.appearance.theme = theme === 'light' ? 'light' : 'dark';
           applySettings();
+        }
+      });
+    }
+
+    if (window.api.onCalendarChanged) {
+      window.api.onCalendarChanged(async () => {
+        try {
+          API.clearRangeCache();
+          await API.refreshStatus();
+          if (!API.store.connected) {
+            API.store.calendars = [];
+            API.store.events = [];
+            render();
+            setStatus('statusNotConnected');
+            return;
+          }
+          await API.loadCalendars();
+          await refreshEvents();
+        } catch (err) {
+          console.error('[calendar] refresh failed', err);
         }
       });
     }

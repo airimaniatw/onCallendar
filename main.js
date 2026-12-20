@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const crypto = require('node:crypto');
 
+const APP_DIALOG_TITLE = 'onCallendar by AirimaniaTW';
+
 /* 行事曆元件為輕量 UI，關閉硬體加速可避免部分受管控環境（遠端桌面／沙箱）GPU 初始化失敗導致程式直接退出 */
 /* 測試時可用 DESKCAL_USER_DATA_DIR 指定隔離的 userData，避免寫入正式設定與 Token */
 if (process.env.DESKCAL_USER_DATA_DIR) {
@@ -33,7 +35,7 @@ const SCOPES = [
 ];
 
 /* 固定 Client ID 由使用者在下方常數填入；也可改用環境變數或本機 config.local.json。
-   桌面端走 PKCE，不需要 Client Secret，也不在設定頁要求使用者輸入。 */
+   桌面端走 PKCE，不需要 OAuth 用戶端密碼，也不在設定頁要求使用者輸入。 */
 const DEFAULT_GOOGLE_CLIENT_ID = ''; // 由使用者填入固定 OAuth Client ID
 
 function readLocalGoogleClientId() {
@@ -164,6 +166,8 @@ let bubbleHovering = false;
 let tray = null;
 let calendarCache = [];
 let authInFlight = null;
+let authState = { phase: 'idle', error: '', startedAt: 0, updatedAt: Date.now() };
+const AUTH_TIMEOUT_MS = 90 * 1000;
 let opacityTimer = null;
 let saveTimer = null;
 
@@ -417,6 +421,8 @@ function applyTheme(theme) {
     try { bubbleWindow.setBackgroundColor(bubbleBackground(t)); } catch { /* ignore */ }
     try { bubbleWindow.webContents.send('bubble:refresh'); } catch { /* ignore */ }
   }
+  /* 主题切换会触发重绘；钉选状态下补一次严格置顶，避免层级被系统重排后下沉。 */
+  if (loadSettings().alwaysOnTop) reassertPinnedTopmost();
 }
 
 function createMainWindow() {
@@ -447,7 +453,7 @@ function createMainWindow() {
     movable: !s.appearance.locked,
     show: false,
     skipTaskbar: true,
-    title: 'onCallendar by AirimaniaTW',
+    title: APP_DIALOG_TITLE,
     icon: trayIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -616,6 +622,31 @@ let modalTransitionUntil = 0;
 let modalSettleTimer = null;
 let raisedForModal = false;
 
+
+function broadcastAuthState() {
+  const payload = { ...authState };
+  [mainWindow, bubbleWindow].forEach((win) => {
+    if (!win || win.isDestroyed()) return;
+    try { win.webContents.send('auth:state', payload); } catch { /* ignore */ }
+  });
+}
+
+function setAuthState(phase, patch = {}) {
+  authState = { ...authState, ...patch, phase, updatedAt: Date.now() };
+  broadcastAuthState();
+  return authState;
+}
+
+function broadcastCalendarChanged(reason = '') {
+  const payload = { reason, at: Date.now() };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send('calendar:changed', payload); } catch { /* ignore */ }
+  }
+  if (bubbleWindow && !bubbleWindow.isDestroyed()) {
+    try { bubbleWindow.webContents.send('bubble:refresh'); } catch { /* ignore */ }
+  }
+}
+
 function broadcastPin(on) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.webContents.send('win:pin-state', Boolean(on)); } catch { /* ignore */ }
@@ -654,9 +685,13 @@ function applyWindowState(_reason) {
   else if (tempRaised) next = 'tempRaise';
   else if (hoverReveal) next = 'hoverReveal';
 
+  /* modal 与 hoverReveal 也属于前台状态；退出时必须走下面的下沉分支，
+     否则关闭设置面板或取消钉选后，窗口会停留在前景而不下沉。 */
   const wasTopmost = lastWindowState === 'pinned'
     || lastWindowState === 'edge'
-    || lastWindowState === 'tempRaise';
+    || lastWindowState === 'tempRaise'
+    || lastWindowState === 'modal'
+    || lastWindowState === 'hoverReveal';
   const isTopmost = next === 'pinned'
     || next === 'edge' || next === 'tempRaise';
 
@@ -690,22 +725,26 @@ function syncMainWindowWorkArea() {
 }
 
 /* 启动时显式跑一遍完整状态机，确保与手动置顶一次后的窗口层级、透明度和边缘轮询一致 */
-function initializeMainWindowRuntime(reason = 'startup') {
+function initializeMainWindowRuntime(_reason = 'startup') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   syncMainWindowWorkArea();
-  applyWindowState(reason);
   startEdgeRevealPolling();
-  if (loadSettings().alwaysOnTop) reassertPinnedTopmost();
+  if (loadSettings().alwaysOnTop) {
+    mainWindow.setOpacity(1);
+    reassertPinnedTopmost();
+  }
 }
 
 function showMainWindow(raise = false) {
   clearNoneSettle();
   if (!mainWindow) createMainWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
+  const s = loadSettings();
+  /* Pinned: apply opacity before show() to avoid a flash. */
+  if (s.alwaysOnTop) mainWindow.setOpacity(1);
   mainWindow.show();
   mainWindow.focus();
   mainWindowShown = true;
-  const s = loadSettings();
   /* 釘選＝常駐最上層且永遠不透明；未釘選＝一般層級，只有一次性置頂會短暫上浮。 */
   if (s.alwaysOnTop) {
     applyWindowState('show-pinned');
@@ -734,11 +773,13 @@ function showMainWindowInactive() {
   if (mainWindowShown && mainWindow.isVisible()) return;
   clearNoneSettle();
   if (mainWindow.isMinimized()) mainWindow.restore();
+  const s = loadSettings();
+  /* Pinned: apply opacity before showInactive(); applyWindowState() runs once. */
+  if (s.alwaysOnTop) mainWindow.setOpacity(1);
   mainWindow.showInactive();
   mainWindowShown = true;
-  const s = loadSettings();
-  /* 冷启动只应用非置顶的 idle 状态；不要强制 HWND_BOTTOM，
-     否则窗口会被压到桌面/其他窗口后面，看起来像只剩托盘图标 */
+  /* Cold start applies idle only; do not force HWND_BOTTOM,
+     otherwise the window can sit behind the desktop and look tray-only. */
   applyWindowState('startup-inactive');
   if (s.alwaysOnTop) reassertPinnedTopmost();
   broadcastPin(Boolean(s.alwaysOnTop));
@@ -1116,6 +1157,8 @@ let edgeTriggered = false;
 let edgeRestoreTimer = null;
 /* 主进程维护的修饰键状态：由主窗口 keydown/keyup/mousemove 同步，供边缘轮询判定 */
 let modifierState = { ctrl: false, alt: false };
+/* Pause edge reveal while dragging an event to avoid Ctrl conflicts. */
+let dragActive = false;
 
 function edgeZonesOf(a) {
   const valid = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
@@ -1216,6 +1259,12 @@ function resetEdgeState(reason) {
 
 function edgeRevealTick() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (dragActive) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    edgeHoverAt = 0;
+    return;
+  }
   const s = loadSettings();
   const a = s.appearance || {};
   const triggerMode = normalizeRevealMode(a.revealMode);
@@ -1394,6 +1443,22 @@ function writeToken(token) {
   fs.writeFileSync(tokenPath(), JSON.stringify(token, null, 2), 'utf8');
 }
 
+const GOOGLE_HTTP_TIMEOUT_MS = 20_000;
+async function googleFetch(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GOOGLE_HTTP_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('Google 請求逾時，請檢查網路後重試');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function exchangeCode(code, verifier, redirectUri) {
   const s = loadSettings();
   const clientId = resolveGoogleClientId(s);
@@ -1407,10 +1472,10 @@ async function exchangeCode(code, verifier, redirectUri) {
     redirect_uri: redirectUri,
     grant_type: 'authorization_code'
   });
-  /* 桌面端優先使用 PKCE；只有使用者填入 Secret 時才附帶 */
+  /* 桌面端優先使用 PKCE；只有使用者填入 OAuth 用戶端密碼時才附帶 */
   if (clientSecret) body.set('client_secret', clientSecret);
 
-  const res = await fetch('https://oauth2.googleapis.com/token', {
+  const res = await googleFetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body
@@ -1419,7 +1484,7 @@ async function exchangeCode(code, verifier, redirectUri) {
   if (!res.ok) {
     const msg = String(data.error_description || data.error || '');
     if (/client_secret is missing/i.test(msg)) {
-      throw new Error('Google 要求 Client Secret：請在設定中填入對應的 OAuth Client Secret 後重試');
+      throw new Error('Google 要求 OAuth 用戶端密碼：請在設定中填入對應的 OAuth 用戶端密碼後重試');
     }
     throw new Error(msg || '權杖交換失敗');
   }
@@ -1437,32 +1502,38 @@ function normalizeEmail(value) {
 }
 
 async function fetchUserProfile(accessToken) {
-  try {
-    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: 'Bearer ' + accessToken }
-    });
-    if (!res.ok) return { email: '', sub: '', name: '' };
-    const j = await res.json().catch(() => ({}));
-    return {
-      email: normalizeEmail(j.email),
-      sub: String(j.sub || '').trim(),
-      name: String(j.name || '').trim()
-    };
-  } catch { return { email: '', sub: '', name: '' }; }
+  const res = await googleFetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: 'Bearer ' + accessToken }
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = String(j.error_description || j.error || '');
+    throw new Error(msg || `Google 帳號驗證失敗（HTTP ${res.status}）`);
+  }
+  const profile = {
+    email: normalizeEmail(j.email),
+    sub: String(j.sub || '').trim(),
+    name: String(j.name || '').trim()
+  };
+  if (!profile.email && !profile.sub) throw new Error('Google 帳號驗證失敗：未取得帳號識別');
+  return profile;
 }
 
 function connectGoogle() {
   if (authInFlight) return authInFlight;
 
-  authInFlight = new Promise((resolve, reject) => {
-    const s = loadSettings();
-    const clientId = resolveGoogleClientId(s);
-    if (!clientId) {
-      authInFlight = null;
-      reject(new Error('尚未設定有效的 OAuth 用戶端 ID（需為 xxx.apps.googleusercontent.com）'));
-      return;
-    }
+  const s = loadSettings();
+  const clientId = resolveGoogleClientId(s);
+  if (!clientId) {
+    const message = '尚未設定有效的 OAuth 用戶端 ID（需為 xxx.apps.googleusercontent.com）';
+    setAuthState('failed', { error: message, startedAt: Date.now(), finishedAt: Date.now() });
+    return Promise.reject(new Error(message));
+  }
 
+  setAuthState('authorizing', { error: '', startedAt: Date.now(), finishedAt: 0 });
+
+  let current = null;
+  current = new Promise((resolve, reject) => {
     const verifier = base64url(crypto.randomBytes(48));
     const challenge = base64url(crypto.createHash('sha256').update(verifier).digest());
     const state = base64url(crypto.randomBytes(24));
@@ -1471,13 +1542,20 @@ function connectGoogle() {
     let timer = null;
     let server = null;
 
-    const finish = (err, value) => {
+    const finish = (err, value, phase) => {
       if (settled) return;
       settled = true;
-      authInFlight = null;
+      if (authInFlight === current) authInFlight = null;
       clearTimeout(timer);
       try { if (server) server.close(); } catch { /* ignore */ }
-      if (err) reject(err); else resolve(value);
+      if (err) {
+        const fallbackPhase = /逾時|timed out/i.test(String(err.message || err)) ? 'timeout' : 'failed';
+        setAuthState(phase || fallbackPhase, { error: String(err.message || err), finishedAt: Date.now() });
+        reject(err);
+      } else {
+        setAuthState('validated', { error: '', finishedAt: Date.now() });
+        resolve(value);
+      }
     };
 
     server = http.createServer(async (req, res) => {
@@ -1497,7 +1575,7 @@ function connectGoogle() {
       if (err) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('授權未完成', '可以關閉此頁面，回到行事曆視窗重試。'));
-        finish(new Error('授權被取消：' + err));
+        finish(new Error('授權被取消：' + err), null, err === 'access_denied' ? 'cancelled' : 'failed');
         return;
       }
 
@@ -1505,15 +1583,22 @@ function connectGoogle() {
       if (!returnedState || returnedState !== state) {
         res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('invalid state');
-        finish(new Error('授權狀態驗證失敗，請重試'));
+        finish(new Error('授權狀態驗證失敗，請重試'), null, 'failed');
         return;
       }
 
       const code = url.searchParams.get('code');
-      if (!code) { res.writeHead(400); res.end('missing code'); return; }
+      if (!code) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(page('授權失敗', '缺少授權碼，請回到行事曆視窗重試。'));
+        finish(new Error('授權回應缺少 code，請重試'), null, 'failed');
+        return;
+      }
 
       try {
+        setAuthState('exchanging', { error: '' });
         const token = await exchangeCode(code, verifier, `http://127.0.0.1:${server.address().port}`);
+        setAuthState('validating', { error: '' });
         const profile = await fetchUserProfile(token.access_token);
         const list = readAccounts();
         const exist = list.find((a) => {
@@ -1543,13 +1628,15 @@ function connectGoogle() {
         writeAccounts(list);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('授權成功', '已連線 Google 行事曆，可以關閉此頁面。'));
-        finish(null, { ok: true, email });
+        finish(null, { ok: true, email: profile.email, name: profile.name });
       } catch (e) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(page('授權失敗', String(e.message || e)));
-        finish(e);
+        finish(e, null, 'failed');
       }
     });
+
+    server.on('error', (e) => finish(new Error('授權伺服器啟動失敗：' + String(e.message || e)), null, 'failed'));
 
     server.listen(0, '127.0.0.1', () => {
       const redirectUri = `http://127.0.0.1:${server.address().port}`;
@@ -1564,13 +1651,15 @@ function connectGoogle() {
         prompt: 'consent',
         state
       });
-      shell.openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + params.toString());
+      shell.openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + params.toString())
+        .catch((e) => finish(new Error('無法開啟瀏覽器：' + String(e.message || e)), null, 'failed'));
     });
 
-    timer = setTimeout(() => finish(new Error('授權逾時，請重試')), 5 * 60 * 1000);
+    timer = setTimeout(() => finish(new Error('授權逾時，請重試'), null, 'timeout'), AUTH_TIMEOUT_MS);
   });
 
-  return authInFlight;
+  authInFlight = current;
+  return current;
 }
 
 async function getAccessToken(accountId) {
@@ -1589,7 +1678,7 @@ async function getAccessToken(accountId) {
     refresh_token: token.refresh_token,
     grant_type: 'refresh_token'
   });
-  /* 桌面端優先使用 PKCE；只有使用者填入 Secret 時才附帶 */
+  /* 桌面端優先使用 PKCE；只有使用者填入 OAuth 用戶端密碼時才附帶 */
   if (clientSecret) body.set('client_secret', clientSecret);
 
   const res = await fetch('https://oauth2.googleapis.com/token', {
@@ -1601,7 +1690,7 @@ async function getAccessToken(accountId) {
   if (!res.ok) {
     const msg = String(data.error_description || data.error || '');
     if (/client_secret is missing/i.test(msg)) {
-      throw new Error('Google 要求 Client Secret：請在設定中填入對應的 OAuth Client Secret 後重試');
+      throw new Error('Google 要求 OAuth 用戶端密碼：請在設定中填入對應的 OAuth 用戶端密碼後重試');
     }
     throw new Error(msg || '更新權杖失敗，請重新連線');
   }
@@ -1618,7 +1707,7 @@ async function getAccessToken(accountId) {
  * ================================================================== */
 async function gfetch(pathname, options = {}, accountId) {
   const token = await getAccessToken(accountId);
-  const res = await fetch('https://www.googleapis.com/calendar/v3' + pathname, {
+  const res = await googleFetch('https://www.googleapis.com/calendar/v3' + pathname, {
     ...options,
     headers: {
       Authorization: 'Bearer ' + token,
@@ -1664,6 +1753,7 @@ async function fetchCalendars() {
   const s = loadSettings();
   const picked = Array.isArray(s.google.selectedCalendars) ? s.google.selectedCalendars : null;
   const out = [];
+  const errors = [];
   for (const acc of accounts) {
     if (acc.enabled === false) continue;
     try {
@@ -1682,9 +1772,16 @@ async function fetchCalendars() {
           selected: picked === null ? true : picked.includes(key)
         });
       });
-    } catch { /* 單一帳號失敗不影響其他帳號 */ }
+    } catch (e) {
+      errors.push(String(e.message || e));
+    }
   }
   calendarCache = out;
+  /* 首次連線沒有勾選紀錄時，將目前抓到的日曆寫入預設全選狀態。 */
+  if (picked === null && out.length) {
+    saveSettings({ google: { selectedCalendars: out.map((c) => c.key) } });
+  }
+  if (!out.length && errors.length) throw new Error(errors[0]);
   return calendarCache;
 }
 
@@ -1947,6 +2044,8 @@ ipcMain.handle('settings:get', () => {
   if (s.google) s.google.clientSecret = '';
   return s;
 });
+ipcMain.handle('app:getAutoStart', () => getAutoStartState());
+ipcMain.handle('app:setAutoStart', (_e, enabled) => setAutoStartState(enabled));
 ipcMain.handle('settings:save', (_e, patch) => {
   const cleanPatch = patch && typeof patch === 'object' ? { ...patch } : {};
   if (cleanPatch.google && typeof cleanPatch.google === 'object') {
@@ -1981,13 +2080,98 @@ function dialogParentWindow(event) {
   return null;
 }
 
+/* Native dialogs use one app title and stay attached to the invoking window. */
+function showAppMessageBox(event, options) {
+  const parent = dialogParentWindow(event);
+  const opts = Object.assign({ title: APP_DIALOG_TITLE, noLink: true }, options);
+  return parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts);
+}
+
+/* Auto-start uses the current-user login item; prefer the bundled onCallendar.vbs. */
+function isExistingFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function autoStartLaunchSpec() {
+  if (process.platform !== 'win32') return { path: '', args: [] };
+  const appPath = app.getAppPath();
+  const vbsPath = path.join(appPath, 'onCallendar.vbs');
+  const wscriptPath = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
+  if (isExistingFile(vbsPath) && isExistingFile(wscriptPath)) {
+    return { path: wscriptPath, args: ['//B', vbsPath] };
+  }
+  return { path: process.execPath, args: app.isPackaged ? [] : [appPath] };
+}
+
+function getAutoStartState() {
+  const spec = autoStartLaunchSpec();
+  if (!spec.path) return { enabled: false, path: '', args: [] };
+  try {
+    const state = app.getLoginItemSettings({ path: spec.path, args: spec.args });
+    return {
+      enabled: Boolean(state.openAtLogin || state.executableWillLaunchAtLogin),
+      path: spec.path,
+      args: spec.args
+    };
+  } catch {
+    return { enabled: false, path: spec.path, args: spec.args };
+  }
+}
+
+function setAutoStartState(enabled) {
+  const spec = autoStartLaunchSpec();
+  if (!spec.path) return { enabled: false, path: '', args: [] };
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: spec.path, args: spec.args });
+  } catch (err) {
+    console.error('[autostart] set failed', err);
+  }
+  return getAutoStartState();
+}
+
+
+ipcMain.handle('dialog:confirm', async (event, payload = {}) => {
+  const opts = isPlainObject(payload) ? payload : {};
+  const message = typeof opts.message === 'string' ? opts.message : '';
+  if (!message) return { ok: false, canceled: true };
+  const okText = typeof opts.okText === 'string' && opts.okText ? opts.okText : '確定';
+  const cancelText = typeof opts.cancelText === 'string' && opts.cancelText ? opts.cancelText : '取消';
+  const result = await showAppMessageBox(event, {
+    type: 'question',
+    buttons: [cancelText, okText],
+    defaultId: 1,
+    cancelId: 0,
+    message
+  });
+  return { ok: result.response === 1 };
+});
+
+ipcMain.handle('dialog:alert', async (event, payload = {}) => {
+  const opts = isPlainObject(payload) ? payload : {};
+  const message = typeof opts.message === 'string' ? opts.message : '';
+  if (!message) return { ok: false };
+  const okText = typeof opts.okText === 'string' && opts.okText ? opts.okText : '確定';
+  await showAppMessageBox(event, {
+    type: 'info',
+    buttons: [okText],
+    defaultId: 0,
+    cancelId: 0,
+    message
+  });
+  return { ok: true };
+});
+
 ipcMain.handle('settings:exportFile', async (event) => {
   const s = loadSettings();
   if (s.google) s.google.clientSecret = '';
   const options = {
-    title: '備份設定',
-    message: '備份會包含 OAuth Client ID 與 ICS 來源網址（可能含私密網址），不含 Client Secret 或存取權杖；請勿分享。',
-    defaultPath: `desktop-calendar-settings-${new Date().toISOString().slice(0, 10)}.json`,
+    title: APP_DIALOG_TITLE,
+    message: '備份會包含 OAuth Client ID 與 ICS 來源網址（可能含私密網址），不含 OAuth 用戶端密碼或存取權杖；請勿分享。',
+    defaultPath: `onCallendar-settings-${new Date().toISOString().slice(0, 10)}.json`,
     filters: [{ name: 'JSON', extensions: ['json'] }]
   };
   const parent = dialogParentWindow(event);
@@ -2006,7 +2190,7 @@ ipcMain.handle('settings:importFile', async (event, payload) => {
   let filePath = typeof opts.path === 'string' ? opts.path : '';
   if (!filePath) {
     const options = {
-      title: '讀取備份',
+      title: APP_DIALOG_TITLE,
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }]
     };
@@ -2062,6 +2246,7 @@ ipcMain.handle('auth:status', () => {
   const activeAccounts = accounts.filter((a) => a.enabled !== false);
   return {
     connected: activeAccounts.length > 0,
+    authState: { ...authState },
     accounts: accounts.map((a) => ({
       id: a.id,
       accountId: a.accountId || '',
@@ -2082,6 +2267,8 @@ ipcMain.handle('auth:status', () => {
   };
 });
 
+ipcMain.handle('auth:state', () => ({ ...authState }));
+
 ipcMain.handle('auth:setClientId', (_e, payload = {}) => {
   const clientId = String(payload.clientId || '').trim();
   if (clientId && !isGoogleOAuthClientId(clientId)) {
@@ -2100,8 +2287,17 @@ ipcMain.handle('auth:setClientId', (_e, payload = {}) => {
 
 ipcMain.handle('auth:connect', async () => {
   await connectGoogle();
-  await fetchCalendars();
-  return { ok: true, accounts: readAccounts().map((a) => ({ id: a.id, email: a.email || '', name: a.name || '' })) };
+  setAuthState('loadingCalendars', { error: '' });
+  let calendarError = '';
+  try {
+    await fetchCalendars();
+  } catch (e) {
+    calendarError = String(e.message || e);
+  }
+  broadcastCalendarChanged('oauth-connected');
+  const accounts = readAccounts().map((a) => ({ id: a.id, email: a.email || '', name: a.name || '' }));
+  setAuthState('connected', { error: calendarError, calendarError, finishedAt: Date.now() });
+  return { ok: true, accounts, calendarError, authState: { ...authState } };
 });
 
 ipcMain.handle('auth:disconnect', (_e, payload = {}) => {
@@ -2120,6 +2316,8 @@ ipcMain.handle('auth:disconnect', (_e, payload = {}) => {
     try { fs.unlinkSync(tokenPath()); } catch { /* ignore */ }
   }
   calendarCache = [];
+  if (!readAccounts().length) setAuthState('idle', { error: '' });
+  broadcastCalendarChanged('auth-disconnected');
   return { ok: true };
 });
 
@@ -2138,6 +2336,7 @@ ipcMain.handle('auth:setAccountEnabled', (_e, payload = {}) => {
   });
   writeAccounts(list);
   calendarCache = [];
+  broadcastCalendarChanged('account-enabled');
   return { ok: true, enabled };
 });
 
@@ -2150,6 +2349,8 @@ ipcMain.handle('gcal:selectCalendars', (_e, keys) => {
   calendarCache.forEach((c) => {
     c.selected = list.includes(c.key || c.id);
   });
+  /* 勾選變更不依賴設定視窗是否仍開著，立即通知主畫面重新同步。 */
+  broadcastCalendarChanged('calendar-selection');
   return { ok: true };
 });
 
@@ -2206,12 +2407,14 @@ ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, acc
   return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
 });
 
-ipcMain.handle('calendar:pick-ics', async () => {
-  const r = await dialog.showOpenDialog(mainWindow, {
-    title: '選擇本機 .ics 行事曆',
+ipcMain.handle('calendar:pick-ics', async (event) => {
+  const parent = dialogParentWindow(event);
+  const options = {
+    title: APP_DIALOG_TITLE,
     properties: ['openFile'],
     filters: [{ name: 'iCalendar', extensions: ['ics'] }]
-  });
+  };
+  const r = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
   return { ok: true, path: r.filePaths[0] };
 });
@@ -2332,11 +2535,13 @@ function localEventToClient(ev) {
   };
 }
 
-ipcMain.handle('calendar:pick-local-dir', async () => {
-  const r = await dialog.showOpenDialog(mainWindow, {
-    title: '選擇本地 .ics 資料夾',
+ipcMain.handle('calendar:pick-local-dir', async (event) => {
+  const parent = dialogParentWindow(event);
+  const options = {
+    title: APP_DIALOG_TITLE,
     properties: ['openDirectory']
-  });
+  };
+  const r = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
   const dir = r.filePaths[0];
   const file = path.join(dir, 'local.ics');
@@ -2779,6 +2984,14 @@ ipcMain.on('win:modifiers', (_e, mods) => {
     ctrl: Boolean(mods && mods.ctrl),
     alt: Boolean(mods && mods.alt)
   };
+});
+ipcMain.on('win:dragging', (_e, on) => {
+  dragActive = Boolean(on);
+  if (dragActive) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    edgeHoverAt = 0;
+  }
 });
 ipcMain.handle('win:displays', () => screen.getAllDisplays().map((d) => ({
   id: String(d.id),

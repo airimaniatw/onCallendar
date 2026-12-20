@@ -221,7 +221,8 @@ window.CW.settings = (function () {
 
   async function open(opts) {
     const root = document.getElementById('modal-root');
-    if (root.querySelector('.modal.settings')) return;
+    /* 防止异步读取设置期间重复打开，导致主进程 modalDepth 只增不减 */
+    if (settingsOpen || root.querySelector('.modal.settings')) return;
     settingsOpen = true;
     root.innerHTML = '';
     /* 先占住 modal 状态，避免异步读取期间跨视窗点击把主视窗降层 */
@@ -238,6 +239,7 @@ window.CW.settings = (function () {
     const auth = await window.api.auth.status();
 
     let settingsKeyHandler = null;
+    let authStateOff = null;
     let zoneWatch = null;
     let closed = false;
     const closeSettings = () => {
@@ -253,6 +255,7 @@ window.CW.settings = (function () {
         clearInterval(zoneWatch);
         zoneWatch = null;
       }
+      if (authStateOff) { authStateOff(); authStateOff = null; }
       window.CW.pickers.closeAll();
       root.innerHTML = '';
       try { window.api.win.modal(false); } catch { /* ignore */ }
@@ -399,6 +402,22 @@ window.CW.settings = (function () {
     const chkTime = checkEl(T.chkShowTime, s.view.showTime,
       (v) => save({ view: { showTime: v } }).then(() => opts.onRerender && opts.onRerender()));
 
+    const chkAutoStart = checkEl(T.autoStart, false,
+      async (v) => {
+        try {
+          const state = await window.api.setAutoStart(v);
+          chkAutoStart.inputEl.checked = Boolean(state && state.enabled);
+        } catch {
+          chkAutoStart.inputEl.checked = false;
+        }
+      }, T.autoStartHint);
+    chkAutoStart.title = T.autoStartHint || '';
+    chkAutoStart.inputEl.title = T.autoStartHint || '';
+    try {
+      const autoStart = await window.api.getAutoStart();
+      chkAutoStart.inputEl.checked = Boolean(autoStart && autoStart.enabled);
+    } catch { /* ignore */ }
+
     const chkToday = checkEl(T.markToday, s.view.highlightToday !== false,
       (v) => save({ view: { highlightToday: v } }).then(() => opts.onRerender && opts.onRerender()));
 
@@ -521,6 +540,9 @@ window.CW.settings = (function () {
       chkRevealCtrl.dataset.help = both ? bothHint : T.ctrlHoverHint;
       chkRevealAlt.dataset.help = both ? bothHint : T.altHoverHint;
     };
+    const revealModsPrefix = T.revealModsPrefix
+      ? h('span', { class: 'cue-checks-prefix', text: T.revealModsPrefix })
+      : null;
     const chkRevealCtrl = checkEl(T.ctrlHover, revealMods.ctrl,
       (v) => { revealMods.ctrl = v; syncModHint(); return save({ appearance: { revealMods: { ctrl: v, alt: revealMods.alt } } }); },
       T.ctrlHoverHint);
@@ -724,14 +746,17 @@ window.CW.settings = (function () {
     panes.display.append(
       col(
         h('div', { class: 'section-title', text: T.sectionView }),
-        label(T.theme, selTheme),
-        label(T.localeLabel, selLocale),
+        h('div', { class: 'theme-locale-row' },
+          h('div', { class: 'theme-locale-col' }, label(T.theme, selTheme)),
+          h('div', { class: 'theme-locale-col' }, label(T.localeLabel, selLocale))
+        ),
         label(T.viewLabel, selMode),
         label(T.monthWeeks, selWeeks),
         label(T.weekStart, selStart),
         chkWk,
         chkHi,
-        chkTime
+        chkTime,
+        chkAutoStart
       ),
       col(
         h('div', { class: 'section-title', text: T.sectionWindowSize }),
@@ -765,7 +790,7 @@ window.CW.settings = (function () {
         h('div', { class: 'section-title', text: T.sectionEdgeWake }),
         label(T.triggerLabel, selRevealA, T.revealHintMode),
         legacyRevealHint,
-        h('div', { class: 'cue-checks' }, chkRevealCtrl, chkRevealAlt),
+        h('div', { class: 'cue-checks' }, revealModsPrefix, chkRevealCtrl, chkRevealAlt),
         modHint,
         h('div', { class: 'field cue-two-col', 'data-help': T.cueHelp },
           h('div', { class: 'cue-two-col-item' },
@@ -1278,7 +1303,10 @@ window.CW.settings = (function () {
             probeError = String(err.message || err);
           }
           if (probeError && (/404/.test(probeError) || /VCALENDAR/i.test(probeError))) {
-            const keep = window.confirm(T.icsProbeConfirm ? T.icsProbeConfirm(probeError) : `此 ICS 來源下載失敗：${probeError}\n\n要保留這個來源嗎？按「確定」保留，按「取消」不加入。`);
+            const keep = (await window.api.ui.confirm(
+              T.icsProbeConfirm ? T.icsProbeConfirm(probeError) : `此 ICS 來源下載失敗：${probeError}\n\n要保留這個來源嗎？按「確定」保留，按「取消」不加入。`,
+              { okText: T.confirm || '確認', cancelText: T.cancel || '取消' }
+            )).ok;
             if (!keep) {
               icsStatus.textContent = T.icsCancelled || '已取消加入此 ICS 來源。';
               icsStatus.className = 'hint';
@@ -1338,7 +1366,7 @@ window.CW.settings = (function () {
     const clientSecretInput = h('input', { type: 'password', placeholder: T.clientSecretPlaceholder || '選填（留空不變）', autocomplete: 'off' });
     const btnSaveClientId = h('button', { class: 'btn sm', type: 'button', text: T.save || '儲存' });
     const btnCopyClientId = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientId || '複製 OAuth Client ID' });
-    const btnCopyClientSecret = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientSecret || '複製 OAuth Client Secret' });
+    const btnCopyClientSecret = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientSecret || '複製 OAuth 用戶端密碼' });
     const copyFieldValue = async (input, btn) => {
       const value = String(input.value || '').trim();
       if (!value) return;
@@ -1370,18 +1398,18 @@ window.CW.settings = (function () {
     const clientIdBox = h('div', { class: 'field' },
       h('div', { class: 'oauth-row' },
         h('div', { class: 'field oauth-field' },
-          h('label', { text: 'OAuth Client ID' }),
+          h('label', { text: T.clientId || 'OAuth Client ID' }),
           h('div', { class: 'row oauth-input-row' }, clientIdInput, btnCopyClientId)
         ),
         h('div', { class: 'field oauth-field' },
-          h('label', { text: T.clientSecretOptional || 'OAuth Client Secret（選填）' }),
+          h('label', { text: T.clientSecretOptional || 'OAuth 密碼（選填）' }),
           h('div', { class: 'row oauth-input-row' }, clientSecretInput, btnCopyClientSecret)
         )
       ),
       h('div', {
         class: 'hint',
-        text: T.pkceHint || '桌面端優先使用 PKCE；需要時再填 Client Secret。',
-        title: T.pkceHintTitle || '桌面端優先使用 PKCE；僅當 Google 要求 Client Secret 時才需填寫，填寫後請妥善保管。'
+        text: T.pkceHint || '桌面端優先使用 PKCE；需要時再填 OAuth 用戶端密碼。',
+        title: T.pkceHintTitle || '桌面端優先使用 PKCE；僅當 Google 要求 OAuth 用戶端密碼時才需填寫，填寫後請妥善保管。'
       }),
       h('div', { class: 'row', style: 'margin-top:6px' }, btnSaveClientId)
     );
@@ -1401,25 +1429,65 @@ window.CW.settings = (function () {
       }
     };
 
+    const authPhaseText = (st) => {
+      if (!st) return '';
+      if (st.phase === 'authorizing') return T.authorizing;
+      if (st.phase === 'exchanging') return T.authExchanging || T.connecting;
+      if (st.phase === 'validating' || st.phase === 'validated') return T.authValidating || T.connecting;
+      if (st.phase === 'loadingCalendars') return T.authLoadingCalendars || T.connecting;
+      return '';
+    };
+
     btnConnect.addEventListener('click', async () => {
       if (btnConnect.disabled) return;
-      btnConnect.disabled = true;
-      btnConnect.textContent = T.connecting;
-      try {
-        const st = await window.api.auth.status();
-        if (!st.hasClientId) {
-          gStatus.textContent = T.clientIdMissing;
-          gStatus.className = 'hint';
-          syncAuthActions(st);
+      let finished = false;
+      let timeoutId = null;
+
+      const finish = async (st) => {
+        if (finished) return;
+        finished = true;
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        if (authStateOff) {
+          authStateOff();
+          authStateOff = null;
+        }
+        const phase = st && st.phase;
+        if (phase === 'connected') {
+          btnConnect.textContent = T.reconnectGoogle || T.connectGoogle;
+          btnConnect.disabled = false;
+          gStatus.className = 'hint set-ok';
+          gStatus.title = '';
+          gStatus.textContent = T.authSuccess;
+          let rendered = null;
+          try {
+            rendered = await renderGoogle({ keepStatus: true });
+          } catch (err) {
+            gStatus.textContent = T.authConnectedCalendarFailed + String(err.message || err);
+            gStatus.className = 'hint set-bad';
+            gStatus.title = String(err.message || err);
+          }
+          if (rendered && rendered.calendarLoadError) {
+            gStatus.textContent = T.authConnectedCalendarFailed + rendered.calendarLoadError;
+            gStatus.className = 'hint set-bad';
+            gStatus.title = rendered.calendarLoadError;
+          } else if (rendered) {
+            gStatus.textContent = T.authSuccess;
+            gStatus.className = 'hint set-ok';
+          }
+          if (opts.onAuthChanged) {
+            try {
+              await opts.onAuthChanged();
+            } catch (err) {
+              console.error('[settings] auth refresh failed', err);
+            }
+          }
           return;
         }
-        gStatus.textContent = T.authorizing;
-        await window.api.auth.connect();
-        gStatus.textContent = T.authSuccess;
-        await renderGoogle();
-        if (opts.onAuthChanged) opts.onAuthChanged();
-      } catch (err) {
-        const msg = String(err.message || err);
+        const msg = String((st && st.error)
+          || (phase === 'timeout' ? (T.authTimeout || '授權逾時，請重試。') : (T.authCancelled || '授權已取消。')));
         gStatus.textContent = T.connectFailedPrefix + msg;
         gStatus.className = 'hint set-bad';
         gStatus.title = msg;
@@ -1429,10 +1497,48 @@ window.CW.settings = (function () {
         }
         setAuthHint(T.statusConnectFailed, 'hint set-bad');
         authEl.title = msg;
-      } finally {
-        btnConnect.textContent = T.connectGoogle;
-        const st = await window.api.auth.status().catch(() => null);
-        btnConnect.disabled = !(st && st.hasClientId);
+        btnConnect.textContent = T.retryConnect || T.connectGoogle;
+        btnConnect.disabled = false;
+      };
+
+      btnConnect.disabled = true;
+      btnConnect.textContent = T.connecting;
+      gStatus.textContent = T.authorizing;
+      gStatus.className = 'hint';
+      gStatus.title = '';
+      if (authStateOff) {
+        authStateOff();
+        authStateOff = null;
+      }
+      authStateOff = window.api.auth.onState((st) => {
+        if (!st || finished) return;
+        if (st.phase === 'connected' || st.phase === 'failed'
+          || st.phase === 'timeout' || st.phase === 'cancelled') {
+          finish(st);
+        } else {
+          const text = authPhaseText(st);
+          if (text) {
+            gStatus.textContent = text;
+            btnConnect.textContent = T.connecting;
+          }
+        }
+      });
+      timeoutId = setTimeout(
+        () => finish({ phase: 'timeout', error: T.authTimeout || '授權逾時，請重試。' }),
+        130000
+      );
+      try {
+        const st = await window.api.auth.status();
+        if (!st.hasClientId) {
+          await finish({ phase: 'failed', error: T.clientIdMissing });
+          return;
+        }
+        gStatus.textContent = T.authorizing;
+        const result = await window.api.auth.connect();
+        if (result && result.ok === false) throw new Error(result.error || T.connectFailedPrefix);
+        await finish({ phase: 'connected' });
+      } catch (err) {
+        await finish({ phase: 'failed', error: String((err && (err.message || err)) || err) });
       }
     });
 
@@ -1463,7 +1569,7 @@ window.CW.settings = (function () {
     gActions.append(btnConnect);
     gGroupFilter.addEventListener('change', () => refreshCalendars());
 
-    const renderGoogle = async () => {
+    const renderGoogle = async (renderOpts = {}) => {
       const st = await window.api.auth.status();
       gBox.innerHTML = '';
       gCals.innerHTML = '';
@@ -1471,6 +1577,7 @@ window.CW.settings = (function () {
       syncAuthActions(st);
       const accounts = st.accounts || [];
       let allCals = [];
+      let calendarLoadError = '';
 
       if (!accounts.length) {
         gBox.append(h('div', { class: 'hint', text: T.notConnectedGoogleHint }));
@@ -1498,7 +1605,11 @@ window.CW.settings = (function () {
           const btnRemove = h('button', { class: 'btn danger acct-action', type: 'button', text: T.remove });
           btnRemove.addEventListener('click', async () => {
             const label = a.email || a.name || T.accountFallback;
-            if (!window.confirm(T.confirmRemoveAccount(label))) return;
+            const answer = await window.api.ui.confirm(T.confirmRemoveAccount(label), {
+              okText: T.remove || '清除',
+              cancelText: T.cancel || '取消'
+            });
+            if (!answer.ok) return;
             btnRemove.disabled = true;
             try {
               const r = await window.api.auth.disconnect(a.id);
@@ -1532,7 +1643,8 @@ window.CW.settings = (function () {
 
         try {
           allCals = (await window.api.gcal.calendars()) || [];
-        } catch {
+        } catch (err) {
+          calendarLoadError = String((err && (err.message || err)) || err);
           allCals = [];
         }
       }
@@ -1604,9 +1716,18 @@ window.CW.settings = (function () {
             const next = allCals
               .filter((x) => (x.key === c.key ? cb.checked : x.selected !== false))
               .map((x) => x.key);
-            await window.api.gcal.selectCalendars(next);
-            c.selected = cb.checked;
-            if (opts.onAuthChanged) opts.onAuthChanged();
+            cb.disabled = true;
+            try {
+              await window.api.gcal.selectCalendars(next);
+              c.selected = cb.checked;
+              if (opts.onAuthChanged) await opts.onAuthChanged();
+            } catch (err) {
+              cb.checked = !cb.checked;
+              gStatus.textContent = T.loadFailedPrefix + String((err && (err.message || err)) || err);
+              gStatus.className = 'hint set-bad';
+            } finally {
+              cb.disabled = false;
+            }
           });
           gCals.appendChild(h('label', { class: 'check-line cal-item' }, cb,
             h('span', { text: c.name }),
@@ -1617,11 +1738,13 @@ window.CW.settings = (function () {
       refreshCalendars = renderCalendars;
       renderCalendars();
       const activeCount = accounts.filter((a) => a.enabled !== false).length;
-      gStatus.textContent = accounts.length
+      const statusText = accounts.length
         ? (activeCount
             ? T.statusConnectedAccounts(activeCount, accounts.length - activeCount)
             : T.statusAllDisconnected)
         : T.statusNotConnectedGoogle;
+      if (!renderOpts.keepStatus) gStatus.textContent = statusText;
+      return { accounts, allCals, calendarLoadError, statusText };
     };
 
     const sourceField = h('div', { class: 'field', 'data-help': T.sourceHelp },
@@ -1731,6 +1854,14 @@ window.CW.settings = (function () {
     syncSourceUI();
     renderIcsList();
     renderGoogle().catch(() => { gBox.textContent = T.loadFailed; });
+    if (auth && auth.authState && ['failed', 'timeout', 'cancelled'].includes(auth.authState.phase)) {
+      const msg = String(auth.authState.error || (auth.authState.phase === 'cancelled' ? T.authCancelled : T.authTimeout) || '');
+      if (msg) {
+        gStatus.textContent = T.connectFailedPrefix + msg;
+        gStatus.className = 'hint set-bad';
+        gStatus.title = msg;
+      }
+    }
 
     /* ================= 組裝 ================= */
     const btnDone = h('button', { class: 'btn primary', type: 'button', text: T.done });
@@ -1776,8 +1907,11 @@ window.CW.settings = (function () {
     const btnBackup = h('button', { class: 'btn', type: 'button', text: T.backupSettings, title: T.backupSettingsTitle });
     btnBackup.addEventListener('click', async () => {
       try {
-        const ok = window.confirm(T.backupConfirm);
-        if (!ok) return;
+        const answer = await window.api.ui.confirm(T.backupConfirm, {
+          okText: T.backupSettings || '備份設定',
+          cancelText: T.cancel || '取消'
+        });
+        if (!answer.ok) return;
         const r = await window.api.settings.exportFile();
         if (r && r.ok) setAuthHint(T.settingsBackedUp, 'hint set-ok');
         else if (r && r.error) setAuthHint(T.backupFailed + '：' + r.error, 'hint set-bad');
@@ -1821,7 +1955,11 @@ window.CW.settings = (function () {
           T.restoreConfirm ? T.restoreConfirm(diffText) : '即將套用以下設定變更：\n\n' + diffText + '\n\n確定要覆蓋目前設定嗎？',
           warnText
         ].filter(Boolean).join('\n\n');
-        if (!window.confirm(msg)) return;
+        const answer = await window.api.ui.confirm(msg, {
+          okText: T.restoreSettings || '讀取備份',
+          cancelText: T.cancel || '取消'
+        });
+        if (!answer.ok) return;
         const r = await window.api.settings.importFile({ apply: true, path: dry.path });
         if (r && r.ok) {
           s = r.settings;

@@ -11,12 +11,23 @@ contextBridge.exposeInMainWorld('api', {
     importFile: (payload) => ipcRenderer.invoke('settings:importFile', payload)
   },
 
+  ui: {
+    confirm: (message, options = {}) => ipcRenderer.invoke('dialog:confirm', { ...options, message }),
+    alert: (message, options = {}) => ipcRenderer.invoke('dialog:alert', { ...options, message })
+  },
+
   auth: {
     status: () => ipcRenderer.invoke('auth:status'),
+    state: () => ipcRenderer.invoke('auth:state'),
     connect: () => ipcRenderer.invoke('auth:connect'),
     setClientId: (clientId, clientSecret) => ipcRenderer.invoke('auth:setClientId', { clientId, clientSecret }),
     disconnect: (accountId) => ipcRenderer.invoke('auth:disconnect', { accountId }),
-    setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('auth:setAccountEnabled', { accountId, enabled })
+    setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('auth:setAccountEnabled', { accountId, enabled }),
+    onState: (callback) => {
+      const handler = (_event, state) => callback(state);
+      ipcRenderer.on('auth:state', handler);
+      return () => ipcRenderer.removeListener('auth:state', handler);
+    }
   },
 
   gcal: {
@@ -57,6 +68,7 @@ contextBridge.exposeInMainWorld('api', {
     pointerLeave: () => ipcRenderer.send('win:pointer-leave'),
     armModal: () => ipcRenderer.invoke('win:modal-arm'),
     setModifiers: (mods) => ipcRenderer.send('win:modifiers', mods),
+    setDragging: (on) => ipcRenderer.send('win:dragging', Boolean(on)),
     modal: (on) => ipcRenderer.invoke('win:modal', on),
     setLocked: (v) => ipcRenderer.invoke('win:setLocked', v),
     setBounds: (b) => ipcRenderer.invoke('win:setBounds', b),
@@ -83,6 +95,9 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
+
+  getAutoStart: () => ipcRenderer.invoke('app:getAutoStart'),
+  setAutoStart: (enabled) => ipcRenderer.invoke('app:setAutoStart', Boolean(enabled)),
 
   onOpenSettings: (cb) => ipcRenderer.on('open-settings', () => cb()),
   onPinState: (cb) => ipcRenderer.on('win:pin-state', (_e, on) => cb(on)),
