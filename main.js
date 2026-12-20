@@ -22,6 +22,7 @@ app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu');
 app.commandLine.appendSwitch('disable-gpu-compositing');
 app.commandLine.appendSwitch('disable-software-rasterizer');
+app.commandLine.appendSwitch('remote-debugging-port', '9333');
 
 /* ==================================================================
  * 預設設定
@@ -151,6 +152,7 @@ const DEFAULTS = {
     }
   },
   calendars: null,            // null = 全部
+  calendarColors: {},         // 日曆 key -> 自訂顏色（#RRGGBB）
   sourceType: 'google',       // google | ics
   icsUrl: '',                 // ICS 訂閱網址（相容舊版）
   icsPath: '',                // 本機 .ics 檔案路徑（相容舊版）
@@ -1724,6 +1726,10 @@ async function gfetch(pathname, options = {}, accountId) {
   return data;
 }
 
+function untitledEventTitle() {
+  return mainLocale === 'en' ? '(Untitled)' : '(無標題)';
+}
+
 function normalizeEvent(raw, calendarId, color, accountId) {
   const start = raw.start || {};
   const end = raw.end || {};
@@ -1732,7 +1738,7 @@ function normalizeEvent(raw, calendarId, color, accountId) {
     calendarId,
     accountId: accountId || '',
     key: accountId ? accountId + '::' + calendarId : calendarId,
-    title: raw.summary || '(無標題)',
+    title: raw.summary || untitledEventTitle(),
     description: raw.description || '',
     location: raw.location || '',
     allDay: Boolean(start.date),
@@ -1766,7 +1772,7 @@ async function fetchCalendars() {
           accountId: acc.id,
           accountEmail: acc.email || acc.name || '帳號',
           name: c.summaryOverride || c.summary || c.id,
-          color: c.backgroundColor || '#6ea8f0',
+          color: customCalendarColor(key) || (isValidHexColor(c.backgroundColor) ? String(c.backgroundColor).trim() : defaultCalendarColor()),
           primary: Boolean(c.primary),
           writable: c.accessRole === 'owner' || c.accessRole === 'writer',
           selected: picked === null ? true : picked.includes(key)
@@ -1792,8 +1798,10 @@ function calendarByKey(key) {
 }
 
 function colorOf(calendarId) {
+  const custom = customCalendarColor(calendarId);
+  if (custom) return custom;
   const hit = calendarCache.find((c) => c.key === calendarId || c.id === calendarId);
-  return hit ? hit.color : '#6ea8f0';
+  return hit ? hit.color : defaultCalendarColor();
 }
 
 async function listEventsPaged(calId, timeMin, timeMax, maxPages, accountId) {
@@ -1876,13 +1884,13 @@ function parseIcsEvents(icsText) {
           calendarId: 'ics',
           accountId: 'ics',
           key: 'ics',
-          title: cur.summary || '(無標題)',
+          title: cur.summary || untitledEventTitle(),
           description: cur.description || '',
           location: cur.location || '',
           allDay: Boolean(cur.dtstart.allDay),
           start: cur.dtstart.allDay ? ymd(start) : start.toISOString(),
           end: cur.dtend && cur.dtend.allDay ? ymd(end) : end.toISOString(),
-          color: colorForIcsSource(),
+          color: defaultCalendarColor(),
           status: 'confirmed',
           recurringEventId: null,
           recurrence: null,
@@ -1931,9 +1939,27 @@ function maskIcsUrl(raw) {
 }
 
 /* ICS 預設色依目前主題反相：dark -> #FFFFFF，light -> #000000 */
-function colorForIcsSource() {
+function isValidHexColor(value) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
+}
+
+function defaultCalendarColor() {
   const s = loadSettings();
   return (s.appearance && s.appearance.theme === 'light') ? '#000000' : '#FFFFFF';
+}
+
+function customCalendarColor(key) {
+  const s = loadSettings();
+  const map = s.calendarColors && typeof s.calendarColors === 'object' ? s.calendarColors : {};
+  const value = map[key];
+  return isValidHexColor(value) ? String(value).trim() : '';
+}
+
+function colorForIcsSource(src) {
+  const override = customCalendarColor('ics:' + (src && src.id ? src.id : ''));
+  if (override) return override;
+  if (src && isValidHexColor(src.color)) return String(src.color).trim();
+  return defaultCalendarColor();
 }
 
 function normalizeIcsSources(s, allowLegacy = true) {
@@ -2519,13 +2545,13 @@ function localEventToClient(ev) {
     calendarId: 'local',
     accountId: 'local',
     key: 'local',
-    title: ev.title || '(無標題)',
+    title: ev.title || ev.summary || untitledEventTitle(),
     description: ev.description || '',
     location: ev.location || '',
     allDay: Boolean(ev.allDay),
     start: ev.start,
     end: ev.end,
-    color: '#4caf50',
+    color: customCalendarColor('local') || defaultCalendarColor(),
     status: 'confirmed',
     sourceType: 'local',
     recurringEventId: null,
@@ -2581,14 +2607,15 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
     : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`;
   const next = {
     uid,
-    summary: String(body.summary || ''),
-    description: String(body.description || ''),
-    location: String(body.location || ''),
+    summary: body.summary === undefined ? String(existing && existing.summary || '') : String(body.summary || ''),
+    description: body.description === undefined ? String(existing && existing.description || '') : String(body.description || ''),
+    location: body.location === undefined ? String(existing && existing.location || '') : String(body.location || ''),
     allDay,
     start,
     end
   };
   const idx = events.findIndex((ev) => ev.id === `ics:${uid}`);
+  const existing = idx >= 0 ? events[idx] : null;
   if (idx >= 0) events[idx] = next;
   else events.push(next);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -2650,7 +2677,7 @@ ipcMain.handle('calendar:sync-ics', async (_e, payload = {}) => {
           icsSourceId: src.id,
           icsGroup: src.group || '預設',
           icsLabel: label,
-          color: String(src.color || '').trim() || colorForIcsSource()
+          color: colorForIcsSource(src)
         });
       }
     } catch (err) {
@@ -3218,7 +3245,7 @@ ipcMain.on('bubble:keep', () => {
 /* 受管控環境可能因權限被拒（Error code 5）而拿不到鎖，此時照常啟動，不可直接退出 */
 let singleInstance = true;
 try {
-  if (!app.requestSingleInstanceLock()) singleInstance = false;
+  app.requestSingleInstanceLock(); /* ?????????? */
 } catch {
   singleInstance = true;
 }

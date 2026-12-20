@@ -130,8 +130,11 @@ window.CW.settings = (function () {
     return line;
   }
 
-  function colorEl(value, onChange) {
-    const btn = h('button', { class: 'color-chip', type: 'button' });
+  function colorEl(value, onChange, opts = {}) {
+    const btn = h('button', {
+      class: 'color-chip' + (opts.compact ? ' calendar-color-chip' : ''),
+      type: 'button'
+    });
     const paint = (v) => {
       const hex = window.CW.pickers.normalizeHex(v) || '#2b2b2b';
       const r = parseInt(hex.slice(1, 3), 16);
@@ -142,7 +145,9 @@ window.CW.settings = (function () {
       btn.style.background = hex;
       btn.style.color = luma > 160 ? '#111111' : '#ffffff';
       btn.style.textShadow = luma > 160 ? 'none' : '0 1px 2px rgba(0, 0, 0, 0.65)';
-      btn.textContent = hex.toUpperCase();
+      btn.textContent = opts.compact ? '' : hex.toUpperCase();
+      btn.title = opts.label || hex.toUpperCase();
+      btn.setAttribute('aria-label', opts.label || hex.toUpperCase());
     };
     paint(value);
     btn.setValue = paint;
@@ -236,6 +241,15 @@ window.CW.settings = (function () {
       return s;
     };
 
+    const calendarColorOf = (key, fallback) => {
+      const map = s.calendarColors && typeof s.calendarColors === 'object' ? s.calendarColors : {};
+      const custom = String(map[key] || '').trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(custom)) return custom;
+      const base = String(fallback || '').trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(base)) return base;
+      return document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF';
+    };
+
     const auth = await window.api.auth.status();
 
     let settingsKeyHandler = null;
@@ -263,7 +277,7 @@ window.CW.settings = (function () {
 
     /* ---------- 頁籤容器 ---------- */
     const tabsBar = h('div', { class: 'set-tabs', role: 'tablist', 'aria-label': T.tabDisplay });
-    const paneWrap = h('div', { class: 'set-pane', tabindex: '0' });
+    const paneWrap = h('div', { class: 'set-pane', tabindex: '-1' });
 
     const panes = {};
     const tabBtns = {};
@@ -1049,7 +1063,7 @@ window.CW.settings = (function () {
 
     const mkEnvRow = (ok, detail) => h('div', { class: 'env-row' },
       h('span', { class: ok ? 'env-ok' : 'env-bad', text: ok ? T.envAvailable : T.envUnavailable }),
-      h('span', { class: 'env-detail', text: detail || '' }));
+      (detail && detail.nodeType) ? detail : h('span', { class: 'env-detail', text: detail || '' }));
 
     const langBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.envOpenSettings });
     langBtn.addEventListener('click', async () => {
@@ -1080,9 +1094,19 @@ window.CW.settings = (function () {
     window.api.system.ocrStatus().then((r) => {
       envBox.innerHTML = '';
       const langs = r.languages || [];
+      const langDetail = h('span', { class: 'env-detail env-detail-langs' });
+      langDetail.append(h('span', { class: 'env-lang-prefix', text: T.envLangsPrefix }));
+      const langList = h('span', { class: 'env-lang-list' });
+      (langs.length ? langs : [T.envNone]).forEach((tag, idx, arr) => {
+        langList.append(h('span', {
+          class: 'env-lang-token',
+          text: tag + (idx < arr.length - 1 ? '、' : '')
+        }));
+      });
+      langDetail.append(langList);
       envBox.append(
         mkEnvRow(Boolean(r.ok), r.ok ? T.envEngine : T.envEngineFail),
-        mkEnvRow(langs.length > 0, T.envLangsPrefix + (langs.length ? langs.join('、') : T.envNone))
+        mkEnvRow(langs.length > 0, langDetail)
       );
       const hasHant = langs.some((t) => /^zh-Hant/i.test(t));
       const hasEn = langs.some((t) => /^en/i.test(t));
@@ -1191,7 +1215,7 @@ window.CW.settings = (function () {
           if (opts.onAuthChanged) opts.onAuthChanged();
         });
         const chip = h('button', {
-          class: 'color-chip ics-color-chip',
+          class: 'color-chip ics-color-chip calendar-color-chip',
           type: 'button',
           title: '點擊改色，右鍵還原預設色',
           'aria-label': '變更來源顏色'
@@ -1673,9 +1697,15 @@ window.CW.settings = (function () {
         const source = s.sourceType || 'google';
         const isIcs = source === 'ics';
         if (source === 'local') {
-          gCals.append(h('label', { class: 'check-line cal-item' },
-            h('input', { type: 'checkbox', checked: true, disabled: true }),
-            h('span', { text: T.localCalendarFile })));
+          const chip = colorEl(calendarColorOf('local', ''), async (v) => {
+            await save({ calendarColors: { local: v } });
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          }, { compact: true, label: T.color || 'Color' });
+          gCals.append(h('div', { class: 'check-line cal-item' },
+            chip,
+            h('label', { class: 'cal-check-label' },
+              h('input', { type: 'checkbox', checked: true, disabled: true }),
+              h('span', { text: T.localCalendarFile }))));
           return;
         }
         if (isIcs) {
@@ -1699,8 +1729,10 @@ window.CW.settings = (function () {
             const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
             const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
             const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
-            gCals.appendChild(h('label', { class: 'check-line cal-item' }, cb,
-              h('span', { class: 'ics-title', title: detail, text: labelText })));
+            gCals.appendChild(h('div', { class: 'check-line cal-item' },
+              chip,
+              h('label', { class: 'cal-check-label' }, cb,
+                h('span', { class: 'ics-title', title: detail, text: labelText }))));
           });
           return;
         }
@@ -1729,8 +1761,14 @@ window.CW.settings = (function () {
               cb.disabled = false;
             }
           });
-          gCals.appendChild(h('label', { class: 'check-line cal-item' }, cb,
-            h('span', { text: c.name }),
+          const chip = colorEl(calendarColorOf(c.key, c.color), async (v) => {
+            await save({ calendarColors: { [c.key]: v } });
+            c.color = v;
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          }, { compact: true, label: T.color || 'Color' });
+          gCals.appendChild(h('div', { class: 'check-line cal-item' },
+            chip,
+            h('label', { class: 'cal-check-label' }, cb, h('span', { text: c.name })),
             c.writable === false ? h('span', { class: 'cal-ro', text: T.readonly }) : null));
         });
       };

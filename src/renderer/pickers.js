@@ -817,7 +817,7 @@ window.CW.pickers = (function () {
         WEEK_LABELS.forEach((label, i) => {
           const o = document.createElement('option');
           o.value = WEEK_KEYS[i];
-          o.textContent = `${T.weekdayPrefix || '星期'}${label}`;
+          o.textContent = `${T.weekdayPrefix ?? '星期'}${label}`;
           o.selected = s.weekday === WEEK_KEYS[i];
           wdSel.appendChild(o);
         });
@@ -832,7 +832,7 @@ window.CW.pickers = (function () {
         WEEK_LABELS.forEach((label, i) => {
           const o = document.createElement('option');
           o.value = WEEK_KEYS[i];
-          o.textContent = `${T.weekdayPrefix || '星期'}${label}`;
+          o.textContent = `${T.weekdayPrefix ?? '星期'}${label}`;
           o.selected = s.weekday === WEEK_KEYS[i];
           wdSel.appendChild(o);
         });
@@ -1060,10 +1060,10 @@ window.CW.pickers = (function () {
 
   /* ---------------- 提醒 ---------------- */
   const REMIND_OPTIONS = [
-    [null, T.noReminder || '不提醒'],
-    [0, T.onTime || '準時提醒'],
-    [5, `5 ${T.minutesBefore || '分鐘前'}`], [10, `10 ${T.minutesBefore || '分鐘前'}`], [15, `15 ${T.minutesBefore || '分鐘前'}`],
-    [30, `30 ${T.minutesBefore || '分鐘前'}`], [60, `1 ${T.hoursBefore || '小時前'}`], [120, `2 ${T.hoursBefore || '小時前'}`], [1440, `1 ${T.daysBefore || '天前'}`]
+    [null, () => T.noReminder],
+    [0, () => T.onTime],
+    [5, () => `5 ${T.minutesBefore}`], [10, () => `10 ${T.minutesBefore}`], [15, () => `15 ${T.minutesBefore}`],
+    [30, () => `30 ${T.minutesBefore}`], [60, () => `1 ${T.hoursBefore}`], [120, () => `2 ${T.hoursBefore}`], [1440, () => `1 ${T.daysBefore}`]
   ];
 
   function reminderPicker(anchorEl, minutes, onChange) {
@@ -1084,7 +1084,8 @@ window.CW.pickers = (function () {
 
     REMIND_OPTIONS.forEach(([val, label], i) => {
       const item = el('div', 'rm-item' + (i === idx ? ' active' : ''));
-      item.appendChild(el('span', '', label));
+      const labelText = typeof label === 'function' ? label() : label;
+      item.appendChild(el('span', '', labelText));
       item.addEventListener('click', () => {
         closeAll();
         onChange(val);
@@ -1122,7 +1123,7 @@ window.CW.pickers = (function () {
   function labelOfMinutes(m) {
     if (m === null || m === undefined) return T.noReminder || '不提醒';
     const hit = REMIND_OPTIONS.find(([v]) => String(v) === String(m));
-    if (hit) return hit[1];
+    if (hit) return typeof hit[1] === 'function' ? hit[1]() : hit[1];
     if (m % 1440 === 0) return `${m / 1440} ${T.daysBefore || '天前'}`;
     if (m % 60 === 0) return `${m / 60} ${T.hoursBefore || '小時前'}`;
     return `${m} ${T.minutesBefore || '分鐘前'}`;

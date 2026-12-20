@@ -409,7 +409,7 @@ window.CW.editor = (function () {
     repLabels().forEach((lb, i) => {
       const o = document.createElement('option');
       o.value = REP_KEYS[i];
-      o.textContent = `${T.weekdayPrefix || '星期'}${lb}`;
+      o.textContent = `${T.weekdayPrefix ?? '\u661f\u671f'}${lb}`;
       o.selected = state.weekday === REP_KEYS[i];
       repWd.appendChild(o);
     });
@@ -686,12 +686,15 @@ window.CW.editor = (function () {
     repWrap.append(
       h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.repeat || '重複' }), repType, repNoneLab),
       h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.interval || '間隔' }), repNum, repUnit),
-      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: '' }), repChips),
+      h('div', { class: 'rep-line rep-line-days' }, h('span', { class: 'rep-lbl', text: '' }), repChips),
       h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: '' }), repNthRow),
       h('div', { class: 'rep-line rep-line-end' },
-        h('span', { class: 'rep-lbl', text: T.ends || '結束' }), repUntil, repCount,
-        h('span', { class: 'rep-txt', text: T.times || '次' }), repNeverLab)
-    );
+        h('span', { class: 'rep-lbl', text: T.ends }),
+        repUntil,
+        h('div', { class: 'rep-end-extra' },
+          repCount,
+          h('span', { class: 'rep-txt', text: T.times }),
+          repNeverLab)));
     syncRep();
 
     /* 提醒：支援多筆新增與逐筆刪除（對齊 Google 日曆） */
@@ -859,7 +862,7 @@ window.CW.editor = (function () {
       h('div', { class: 'field field-inline' },
         h('label', { text: T.ends || '結束' }),
         h('div', { class: 'ed-pair' }, endDateBtn, endTimeField.el)),
-      h('div', { class: 'field field-inline' },
+      h('div', { class: 'field field-inline field-allday' },
         h('label', { text: T.allDay || '全天' }),
         h('label', { class: 'check-line' }, allDayBox)),
       h('div', { class: 'field field-inline' },

@@ -3598,3 +3598,363 @@ input[type="range"]::-moz-range-thumb {
 .theme-locale-col { min-width: 0; }
 .theme-locale-col .field { margin-bottom: 0; }
 .theme-locale-col select { width: 100%; min-width: 0; }
+
+/* ui fixes: calendar color chips */
+.cal-item > .cal-check-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cal-item > .cal-check-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cal-item > .calendar-color-chip {
+  flex: 0 0 22px;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+
+/* ui fixes: fonts pane focus ring */
+.modal.settings .set-pane:focus,
+.modal.settings .set-pane:focus-visible,
+.font-pane .preview-card:focus,
+.font-pane .preview-card:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* ui fixes: OCR language list on a second line */
+.env-detail.env-detail-langs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: normal;
+}
+.env-lang-prefix { display: block; }
+.env-lang-list {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.env-lang-token {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+
+/* ui fixes: repeat Ends layout */
+html[lang] .modal.editor-modal .ed-repeat .rep-line-end {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-line-end > .rep-lbl {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  min-height: calc(1.9em + 8px);
+  min-width: 0;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-line-end > .fake-input,
+html[lang] .modal.editor-modal .ed-repeat .rep-line-end > .rep-date {
+  grid-column: 2;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-end-extra {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .rep-count {
+  flex: 0 0 64px;
+  width: 64px;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .rep-txt,
+html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .check-line {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* ui fixes: weekday chips stay inside their boxes */
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days { gap: 0; }
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days > .rep-lbl { display: none; }
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days .rep-chips {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days .wchip {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: 0.8em;
+  line-height: 1;
+  box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+}
+
+/* ui fixes: reminder add/delete alignment */
+html[lang="en"] .ed-reminders > .btn.remind-add {
+  width: auto;
+  min-width: 0;
+  max-width: 64px;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0 8px;
+  align-self: start;
+  justify-self: start;
+}
+.ed-reminders .remind-row > .icon-inline {
+  align-self: stretch;
+  height: auto;
+  min-height: calc(1.9em + 8px);
+  padding: 0;
+  line-height: 1;
+}
+
+/* ui fixes: Chinese reminder label baseline */
+html[lang="zh-Hant"] .modal.editor-modal .ed-left > .field-remind > label {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  height: auto;
+  min-height: calc(1.9em + 8px);
+  line-height: 1.4;
+  margin: 0;
+  padding: 0;
+}
+
+
+/* ui fixes: English editor alignment and OCR language row */
+html[lang="en"] .env-detail.env-detail-langs {
+  display: block;
+  margin: 0;
+  padding: 0;
+  text-indent: 0;
+  text-align: left;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+html[lang="en"] .env-detail.env-detail-langs .env-lang-prefix,
+html[lang="en"] .env-detail.env-detail-langs .env-lang-list,
+html[lang="en"] .env-detail.env-detail-langs .env-lang-token {
+  display: inline;
+  margin: 0;
+  padding: 0;
+}
+html[lang="en"] .env-detail.env-detail-langs .env-lang-token {
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+
+html[lang="en"] .modal.editor-modal .field-allday {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+}
+html[lang="en"] .modal.editor-modal .field-allday > label:first-child {
+  justify-self: end;
+  text-align: right;
+  white-space: nowrap;
+}
+html[lang="en"] .modal.editor-modal .field-allday > .check-line {
+  justify-self: end;
+  justify-content: flex-end;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+html[lang="en"] .modal.editor-modal .field-allday > .check-line input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+html[lang="en"] .modal.editor-modal .loc-row > input[type="text"],
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-type,
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-num {
+  box-sizing: border-box;
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: left;
+  text-align-last: left;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line {
+  gap: 8px;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-unit {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 84px;
+  max-width: none;
+  text-align: left;
+  text-align-last: left;
+}
+
+html[lang="en"] .modal.editor-modal .field-remind {
+  align-items: center;
+}
+html[lang="en"] .modal.editor-modal .field-remind > label {
+  align-self: center;
+  flex: 0 0 40px;
+  min-height: 0;
+  line-height: 1.4;
+}
+html[lang="en"] .modal.editor-modal .field-remind .ed-reminders {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  min-width: 0;
+}
+html[lang="en"] .modal.editor-modal .field-remind .remind-row {
+  min-width: 0;
+}
+html[lang="en"] .modal.editor-modal .field-remind .remind-row .fake-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+html[lang="en"] .modal.editor-modal .ed-reminders > .btn.remind-add {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0 8px;
+  align-self: start;
+  justify-self: start;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end {
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start;
+  row-gap: 6px;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end > .rep-lbl {
+  align-self: start;
+  min-height: var(--ctl-h);
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end > .fake-input,
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end > .rep-date {
+  width: 100%;
+  min-width: 0;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .rep-count {
+  flex: 0 0 64px;
+  width: 64px;
+  min-width: 64px;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .rep-txt,
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .check-line {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+
+/* ui fixes: final English editor alignment */
+html[lang="en"] .modal.editor-modal .loc-row > input[type="text"],
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-type,
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-num {
+  margin-left: 0;
+  margin-right: 0;
+}
+html[lang="en"] .modal.editor-modal .ed-reminders > .btn.remind-add {
+  box-sizing: border-box;
+  height: calc(1.9em + 8px);
+  min-height: calc(1.9em + 8px);
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-line-end {
+  row-gap: 8px;
+}
+
+
+/* ui fixes: English label column and OCR wrap */
+html[lang="en"] .modal.editor-modal .ed-left > .field-inline > label {
+  flex: 0 0 48px;
+  min-width: 0;
+  white-space: nowrap;
+}
+html[lang="en"] .modal.editor-modal .ed-repeat .rep-lbl {
+  flex: 0 0 48px;
+  min-width: 0;
+  white-space: nowrap;
+}
+html[lang="en"] .env-detail.env-detail-langs .env-lang-prefix {
+  flex: 0 0 100%;
+  width: 100%;
+}
+html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
+  flex: 1 1 100%;
+  width: 100%;
+}
+
+
+/* ui fixes: English OCR block and all-day group */
+html[lang="en"] .env-detail.env-detail-langs .env-lang-prefix {
+  display: block;
+  flex: 0 0 100%;
+  width: 100%;
+}
+html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
+  display: flex;
+  flex: 1 1 100%;
+  width: 100%;
+}
+html[lang="en"] .modal.editor-modal .field-allday {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+html[lang="en"] .modal.editor-modal .field-allday > label:first-child {
+  flex: 0 0 auto;
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+html[lang="en"] .modal.editor-modal .field-allday > .check-line {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  justify-content: flex-end;
+}
