@@ -1,0 +1,3055 @@
+'use strict';
+
+const {
+  app, BrowserWindow, ipcMain, shell, clipboard, globalShortcut,
+  Tray, Menu, screen, nativeImage, nativeTheme, dialog
+} = require('electron');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+/* 行事曆元件為輕量 UI，關閉硬體加速可避免部分受管控環境（遠端桌面／沙箱）GPU 初始化失敗導致程式直接退出 */
+/* 測試時可用 DESKCAL_USER_DATA_DIR 指定隔離的 userData，避免寫入正式設定與 Token */
+if (process.env.DESKCAL_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.DESKCAL_USER_DATA_DIR));
+}
+
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-gpu-compositing');
+app.commandLine.appendSwitch('disable-software-rasterizer');
+
+/* ==================================================================
+ * 預設設定
+ * ================================================================== */
+const SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'https://www.googleapis.com/auth/calendar',
+  'https://www.googleapis.com/auth/calendar.readonly'
+];
+
+/* 固定 Client ID 由使用者在下方常數填入；也可改用環境變數或本機 config.local.json。
+   桌面端走 PKCE，不需要 Client Secret，也不在設定頁要求使用者輸入。 */
+const DEFAULT_GOOGLE_CLIENT_ID = ''; // 由使用者填入固定 OAuth Client ID
+
+function readLocalGoogleClientId() {
+  try {
+    const p = path.join(__dirname, 'config.local.json');
+    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return String(j.googleClientId || '').trim();
+  } catch { return ''; }
+}
+function readLocalGoogleClientSecret() {
+  try {
+    const p = path.join(__dirname, 'config.local.json');
+    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return String(j.googleClientSecret || j.clientSecret || '').trim();
+  } catch { return ''; }
+}
+function resolveGoogleClientSecret(s) {
+  const candidates = [
+    process.env.DESKCAL_GOOGLE_CLIENT_SECRET,
+    readLocalGoogleClientSecret(),
+    s && s.google && s.google.clientSecret
+  ];
+  for (const value of candidates) {
+    const secret = String(value || '').trim();
+    if (secret) return secret;
+  }
+  return '';
+}
+function isGoogleOAuthClientId(value) {
+  return /^[0-9A-Za-z_-]+\.apps\.googleusercontent\.com$/.test(String(value || '').trim());
+}
+function resolveGoogleClientId(s) {
+  const candidates = [
+    DEFAULT_GOOGLE_CLIENT_ID,
+    process.env.DESKCAL_GOOGLE_CLIENT_ID,
+    readLocalGoogleClientId(),
+    s && s.google && s.google.clientId
+  ];
+  for (const value of candidates) {
+    const id = String(value || '').trim();
+    if (isGoogleOAuthClientId(id)) return id;
+  }
+  return '';
+}
+
+const DEFAULTS = {
+  window: {
+    bounds: { width: 940, height: 740, x: null, y: null },
+    displayId: null,
+    desktopSize: false,
+    prevDisplayKey: null,
+    screenBounds: {}
+  },
+  view: {
+    mode: 'month',            // month | week
+    weeks: 5,                 // 月檢視列數 5 / 6
+    weeksMode: 'auto',        // auto | 3 | 4 | 5 | 6
+    showTime: true,           // 事件前顯示起始時間
+    showWeekNumbers: true,    // 左側週數欄
+    highlightCurrentWeek: true,
+    highlightToday: true,
+    todayBg: '',
+    todayColor: '',
+    showSearch: true,
+    weekStartsOn: 0,          // 0=週日 1=週一
+    scale: 1,                 // 整體縮放
+    eventFont: 12,            // 事件字級 px
+    uiFont: 13,               // 介面文字字級 px
+    titleFont: 15,            // 行事曆標題字級 px
+    toolbarFont: 12,          // 工具列字級 px
+    settingsFont: 15          // 設定面板字級 px
+  },
+  appearance: {
+    locale: '',               // '' = 跟隨系統；zh-TW | en
+    theme: 'dark',            // dark | light
+    opacity: 0.9,             // 半透明程度（1 = 完全不透明）
+    revealMode: 'hover',      // hover | none
+    locked: false,            // 鎖定位置與尺寸
+    neverTransparent: false,  // 勾選後一律不透明
+    edgeZone: 'c',            // 相容舊版：單一方位
+    edgeZones: [],            // 可多選：同時貼齊多個邊緣或角落
+    edgeDwellMs: 0,           // 游標停在觸發區多久後才喚醒（毫秒）
+    edgeTriggerSize: 8,       // 滑鼠距螢幕邊緣多少像素內算進入觸發區
+    edgeCueColor: '#5b9dd9',  // 邊緣觸發提示顏色
+    edgeCueOpacity: 0.85      // 邊緣觸發提示透明度
+  },
+  alwaysOnTop: true,          // 視窗是否置頂（桌面元件預設常駐可見，可由托盤或設定切換）
+  hotkey: {
+    toggle: 'CommandOrControl+Alt+C',
+    raiseOnce: '',
+    newEvent: '',
+    importClipboard: '',
+    bubble: '',
+    search: ''
+  },
+  hotkeyLocal: {
+    localNewEvent: '',
+    localImportClipboard: '',
+    localBubble: '',
+    localSearch: ''
+  },
+  tray: {
+    enabled: true,
+    trigger: 'hover',         // hover | left | right | both
+    action: 'bubble',         // bubble | raise | settings
+    behaviors: {
+      click: 'bubble',
+      dblclick: 'raiseOnce',
+      rightClick: 'menu',
+      ctrlClick: 'pin',
+      ctrlRightClick: 'menu',
+      hover: 'bubble'
+    }
+  },
+  calendars: null,            // null = 全部
+  sourceType: 'google',       // google | ics
+  icsUrl: '',                 // ICS 訂閱網址（相容舊版）
+  icsPath: '',                // 本機 .ics 檔案路徑（相容舊版）
+  icsSources: [],             // [{ id, label, group, enabled, sourceType, url, path }]
+  local: { dir: '' },         // 本地 .ics 資料夾（local.ics）
+  google: { clientId: '', clientSecret: '' }
+};
+
+let mainWindow = null;
+let bubbleWindow = null;
+let bubbleOpen = false;
+let bubbleHovering = false;
+let tray = null;
+let calendarCache = [];
+let authInFlight = null;
+let opacityTimer = null;
+let saveTimer = null;
+
+/* ==================================================================
+ * 設定讀寫
+ * ================================================================== */
+function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
+function tokenPath() { return path.join(app.getPath('userData'), 'google-token.json'); }
+function accountsPath() { return path.join(app.getPath('userData'), 'google-accounts.json'); }
+
+/* 多帳號儲存：{ accounts: [ { id, email, name, access_token, refresh_token, expires_at, scope } ] } */
+function readAccounts() {
+  try {
+    const j = JSON.parse(fs.readFileSync(accountsPath(), 'utf8'));
+    if (Array.isArray(j.accounts)) return j.accounts;
+  } catch { /* ignore */ }
+  /* 相容舊版單帳號檔 */
+  try {
+    const old = JSON.parse(fs.readFileSync(tokenPath(), 'utf8'));
+    if (old && old.access_token) {
+      return [{ id: 'primary', email: old.email || '', name: old.name || '', ...old }];
+    }
+  } catch { /* ignore */ }
+  return [];
+}
+
+function writeAccounts(list) {
+  try {
+    fs.mkdirSync(path.dirname(accountsPath()), { recursive: true });
+    fs.writeFileSync(accountsPath(), JSON.stringify({ accounts: list }, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[accounts] 寫入失敗', err);
+  }
+  return list;
+}
+
+function findAccount(accountId) {
+  const list = readAccounts();
+  if (!list.length) return null;
+  if (!accountId) return list[0];
+  return list.find((a) => a.id === accountId) || list[0];
+}
+
+function updateAccount(accountId, patch) {
+  const list = readAccounts();
+  const i = list.findIndex((a) => a.id === accountId);
+  if (i >= 0) list[i] = { ...list[i], ...patch };
+  return writeAccounts(list);
+}
+
+function isPlainObject(v) { return v && typeof v === 'object' && !Array.isArray(v); }
+
+function mergeDeep(base, patch) {
+  const out = isPlainObject(base) ? { ...base } : {};
+  if (!isPlainObject(patch)) return out;
+  for (const key of Object.keys(patch)) {
+    const v = patch[key];
+    if (isPlainObject(v) && isPlainObject(base[key])) out[key] = mergeDeep(base[key], v);
+    else if (v !== undefined) out[key] = v;
+  }
+  return out;
+}
+
+const SETTINGS_SCHEMA_VERSION = 1;
+
+function validateSettingsBackup(data) {
+  const errors = [];
+  const warnings = [];
+  if (!isPlainObject(data)) {
+    return { ok: false, errors: ['備份檔根節點必須是物件'], warnings };
+  }
+  const version = data.schemaVersion;
+  if (version === undefined) {
+    warnings.push('備份檔沒有 schemaVersion，將以 v1 相容模式讀取');
+  } else if (version !== SETTINGS_SCHEMA_VERSION) {
+    errors.push(`不支援的 schemaVersion：${String(version)}（目前支援 ${SETTINGS_SCHEMA_VERSION}）`);
+  }
+  ['window', 'view', 'appearance', 'hotkey', 'hotkeyLocal', 'tray', 'local', 'google'].forEach((key) => {
+    if (!isPlainObject(data[key])) errors.push(`缺少必填欄位或型別錯誤：${key}`);
+  });
+  if (!['google', 'ics', 'local'].includes(data.sourceType)) {
+    errors.push('sourceType 必須是 google、ics 或 local');
+  }
+  if (!Array.isArray(data.icsSources)) errors.push('icsSources 必須是陣列');
+  if (data.calendars !== null && data.calendars !== undefined && !Array.isArray(data.calendars)) {
+    errors.push('calendars 必須是 null 或陣列');
+  }
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+function flattenSettings(value, prefix = '', out = {}) {
+  if (!isPlainObject(value)) return out;
+  for (const key of Object.keys(value)) {
+    const v = value[key];
+    const next = prefix ? `${prefix}.${key}` : key;
+    if (isPlainObject(v)) flattenSettings(v, next, out);
+    else out[next] = v;
+  }
+  return out;
+}
+
+function diffSettings(current, next) {
+  const a = flattenSettings(current);
+  const b = flattenSettings(next);
+  const changed = [];
+  const added = [];
+  const removed = [];
+  for (const key of Object.keys(b)) {
+    if (!(key in a)) added.push(key);
+    else if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) changed.push(key);
+  }
+  for (const key of Object.keys(a)) {
+    if (!(key in b)) removed.push(key);
+  }
+  return { changed, added, removed };
+}
+
+/* 主進程語系：托盤選單與 tooltip 使用；渲染進程另有 locales/*.js */
+const MAIN_I18N = {
+  'zh-TW': {
+    appName: 'onCallendar by AirimaniaTW',
+    showCalendar: '顯示行事曆',
+    resetWindowPosition: '重設視窗位置',
+    pinCalendar: '釘選行事曆',
+    unpinCalendar: '取消釘選行事曆',
+    raiseOnce: '一次性置頂行事曆',
+    newEvent: '新增活動',
+    importClipboard: '讀取剪貼簿新增活動',
+    settings: '設定',
+    quit: '結束'
+  },
+  en: {
+    appName: 'onCallendar by AirimaniaTW',
+    showCalendar: 'Show Calendar',
+    resetWindowPosition: 'Reset Window Position',
+    pinCalendar: 'Pin Calendar to Top',
+    unpinCalendar: 'Unpin Calendar',
+    raiseOnce: 'Raise Calendar Once',
+    newEvent: 'New Event',
+    importClipboard: 'Import from Clipboard',
+    settings: 'Settings',
+    quit: 'Quit'
+  }
+};
+
+let mainLocale = 'zh-TW';
+
+function normalizeMainLocale(raw) {
+  const v = String(raw || '').trim().replace(/_/g, '-').toLowerCase();
+  if (!v) return '';
+  if (v === 'zh' || v.startsWith('zh-')) return 'zh-TW';
+  if (v === 'en' || v.startsWith('en-')) return 'en';
+  return '';
+}
+
+function setMainLocale(raw) {
+  mainLocale = normalizeMainLocale(raw) || normalizeMainLocale(app.getLocale()) || 'zh-TW';
+  return mainLocale;
+}
+
+function mainT(key) {
+  const table = MAIN_I18N[mainLocale] || MAIN_I18N['zh-TW'];
+  return table[key] || MAIN_I18N['zh-TW'][key] || key;
+}
+
+function normalizeRevealMode(value) {
+  const mode = String(value || '').toLowerCase();
+  return mode === 'hover' ? 'hover' : 'none';
+}
+
+function loadSettings() {
+  try {
+    return mergeDeep(DEFAULTS, JSON.parse(fs.readFileSync(settingsPath(), 'utf8')));
+  } catch {
+    return mergeDeep(DEFAULTS, {});
+  }
+}
+
+function writeSettings(next) {
+  try {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(settingsPath(), JSON.stringify(next, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[settings] 寫入失敗', err);
+  }
+  return next;
+}
+
+/* 每螢幕視窗位置記憶：以螢幕 id + scaleFactor 為鍵，避免 DPI 變更後誤用舊座標 */
+function displayKey(disp) {
+  const scale = Number(disp && disp.scaleFactor) || 1;
+  return `${disp.id}@${scale}`;
+}
+
+function defaultBoundsForDisplay(disp) {
+  const wa = (disp && (disp.workArea || disp.bounds)) || screen.getPrimaryDisplay().workArea;
+  const w = Math.min(940, Math.max(480, wa.width - 80), wa.width);
+  const h = Math.min(740, Math.max(320, wa.height - 80), wa.height);
+  return {
+    x: Math.round(wa.x + (wa.width - w) / 2),
+    y: Math.round(wa.y + (wa.height - h) / 2),
+    width: Math.round(w),
+    height: Math.round(h)
+  };
+}
+
+function normalizeBoundsForDisplay(bounds, disp) {
+  const wa = (disp && (disp.workArea || disp.bounds)) || screen.getPrimaryDisplay().workArea;
+  if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) {
+    return defaultBoundsForDisplay(disp);
+  }
+  const w = Math.min(Math.max(Math.round(bounds.width), 480), wa.width);
+  const h = Math.min(Math.max(Math.round(bounds.height), 320), wa.height);
+  const x = Number.isFinite(bounds.x) ? Math.round(bounds.x) : Math.round(wa.x + (wa.width - w) / 2);
+  const y = Number.isFinite(bounds.y) ? Math.round(bounds.y) : Math.round(wa.y + (wa.height - h) / 2);
+  const next = { x, y, width: w, height: h };
+  const fits = x >= wa.x && y >= wa.y
+    && x + w <= wa.x + wa.width && y + h <= wa.y + wa.height;
+  return fits ? next : clampBoundsToWorkArea(next, wa);
+}
+
+function rememberScreenBounds(settings, disp, bounds) {
+  const s = settings || loadSettings();
+  const saved = (s.window && s.window.screenBounds) || {};
+  return { ...saved, [displayKey(disp)]: normalizeBoundsForDisplay(bounds, disp) };
+}
+
+function saveSettings(patch) {
+  const next = mergeDeep(loadSettings(), patch || {});
+  return writeSettings(next);
+}
+
+/* ==================================================================
+ * 主視窗
+ * ================================================================== */
+/* 主題：亮色 / 暗色（默認暗色，兼容旧 settings.json） */
+function themeBackground(theme) {
+  return theme === 'light' ? '#f5f6f8' : '#1a1a1a';
+}
+function bubbleBackground(theme) {
+  return theme === 'light' ? '#ffffff' : '#1f1f1f';
+}
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  try { nativeTheme.themeSource = t; } catch { /* ignore */ }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.setBackgroundColor(themeBackground(t)); } catch { /* ignore */ }
+    try { mainWindow.webContents.send('app:theme', t); } catch { /* ignore */ }
+  }
+  if (bubbleWindow && !bubbleWindow.isDestroyed()) {
+    try { bubbleWindow.setBackgroundColor(bubbleBackground(t)); } catch { /* ignore */ }
+    try { bubbleWindow.webContents.send('bubble:refresh'); } catch { /* ignore */ }
+  }
+}
+
+function createMainWindow() {
+  const s = loadSettings();
+  const savedBounds = s.window.bounds;
+  const savedDisplay = s.window.displayId
+    ? screen.getAllDisplays().find((d) => String(d.id) === String(s.window.displayId))
+    : null;
+  const restoreDisplay = savedDisplay || screen.getPrimaryDisplay();
+  const remembered = s.window && s.window.screenBounds
+    ? s.window.screenBounds[displayKey(restoreDisplay)]
+    : null;
+  const restored = normalizeBoundsForDisplay(remembered, restoreDisplay);
+  const b = restored || (Number.isFinite(savedBounds.x) && Number.isFinite(savedBounds.y)
+    ? clampBoundsToWorkArea(savedBounds, restoreDisplay.workArea || restoreDisplay.bounds)
+    : savedBounds);
+
+  const opts = {
+    width: b.width || 940,
+    height: b.height || 740,
+    minWidth: 480,
+    minHeight: 320,
+    frame: false,
+    transparent: false,
+    backgroundColor: themeBackground(s.appearance && s.appearance.theme),
+    hasShadow: true,
+    resizable: !s.appearance.locked,
+    movable: !s.appearance.locked,
+    show: false,
+    skipTaskbar: true,
+    title: 'onCallendar by AirimaniaTW',
+    icon: trayIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    }
+  };
+
+  if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+    opts.x = b.x;
+    opts.y = b.y;
+  }
+
+  mainWindow = new BrowserWindow(opts);
+  /* 无边框窗口的可拖拽区域在 Windows 上会被当成标题栏，右键弹出系统窗口菜单
+     （最大化／还原／关闭）。日历不是普通窗口，直接阻止这个菜单。 */
+  mainWindow.on('system-context-menu', (event) => {
+    event.preventDefault();
+  });
+
+  /* 钉选状态下窗口失焦（点击外部、Alt+Tab）后立即恢复严格置顶，
+     不改变不透明度，也不依赖下一次鼠标事件。 */
+  mainWindow.on('blur', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    /* If focus moved to the toolbar popup, keep it; otherwise collapse it. */
+    if (!bubbleWindow || bubbleWindow.isDestroyed() || !bubbleWindow.isFocused()) {
+      collapseBubble('main-blur');
+    }
+    if (modalDepth > 0 || Date.now() < modalTransitionUntil) {
+      applyWindowState('blur-modal-hold');
+      reassertPinnedTopmost();
+      modifierState = { ctrl: false, alt: false };
+      return;
+    }
+    const s = loadSettings();
+    const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
+    /* 「永不触发」且未钉选时，窗口失焦后显式压回下层，避免点击本体后卡在前景。 */
+    if (!s.alwaysOnTop && revealMode === 'none') lowerMainWindow();
+    reassertPinnedTopmost();
+    modifierState = { ctrl: false, alt: false };
+  });
+  mainWindow.on('focus', () => collapseBubble('main-focus'));
+  mainWindow.loadFile(path.join(__dirname, 'src/index.html'));
+
+  let boundsReady = false;
+  mainWindow.once('ready-to-show', () => {
+    initializeMainWindowRuntime('ready');
+    showMainWindowInactive();
+    setTimeout(() => { boundsReady = true; }, 800);
+  });
+
+  const remember = () => {
+    if (!boundsReady) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const bounds = mainWindow.getBounds();
+      const disp = screen.getDisplayMatching(bounds);
+      const settings = loadSettings();
+      const patch = { window: { bounds, displayId: String(disp.id) } };
+      if (!settings.window.desktopSize && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
+        patch.window.screenBounds = rememberScreenBounds(settings, disp, bounds);
+      }
+      saveSettings(patch);
+    }, 500);
+  };
+
+  mainWindow.on('resize', remember);
+  mainWindow.on('move', () => {
+    if (!boundsReady) return;
+    snapToEdges();
+    remember();
+  });
+
+  // 點擊關閉鈕 → 結束程式（Windows 慣例）
+  mainWindow.on('closed', () => { mainWindow = null; mainWindowShown = false; });
+
+  /* onCallendar 不進工作列，也不該被 Win+M / 顯示桌面最小化掉 */
+  mainWindow.on('minimize', (e) => {
+    e.preventDefault();
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.restore();
+      mainWindow.show();
+    }, 0);
+  });
+}
+
+/* 視窗拖到畫面邊緣時自動吸附 */
+let snapGuard = false;
+function snapToEdges() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (snapGuard) return;
+  const s = loadSettings();
+  if (s.appearance.snapEdge === false) return;
+  const b = mainWindow.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  const T = 14;
+  let x = b.x;
+  let y = b.y;
+  if (Math.abs(b.x - wa.x) < T) x = wa.x;
+  if (Math.abs(b.x + b.width - (wa.x + wa.width)) < T) x = wa.x + wa.width - b.width;
+  if (Math.abs(b.y - wa.y) < T) y = wa.y;
+  if (Math.abs(b.y + b.height - (wa.y + wa.height)) < T) y = wa.y + wa.height - b.height;
+  if (x !== b.x || y !== b.y) {
+    snapGuard = true;
+    mainWindow.setBounds({ x, y, width: b.width, height: b.height });
+    setTimeout(() => { snapGuard = false; }, 150);
+  }
+}
+
+function clampBoundsToWorkArea(bounds, workArea) {
+  const wa = workArea;
+  const width = Math.min(Math.max(Number(bounds.width) || 940, 480), wa.width);
+  const height = Math.min(Math.max(Number(bounds.height) || 740, 320), wa.height);
+  return {
+    x: Math.round(Math.max(wa.x, Math.min(Number(bounds.x) || 0, wa.x + wa.width - width))),
+    y: Math.round(Math.max(wa.y, Math.min(Number(bounds.y) || 0, wa.y + wa.height - height))),
+    width: Math.round(width),
+    height: Math.round(height)
+  };
+}
+
+function centerOnPrimary() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const b = mainWindow.getBounds();
+  const width = Math.min(b.width, wa.width);
+  const height = Math.min(b.height, wa.height);
+  mainWindow.setBounds({
+    x: Math.round(wa.x + (wa.width - width) / 2),
+    y: Math.round(wa.y + (wa.height - height) / 2),
+    width,
+    height
+  });
+}
+
+function resetMainWindowPosition() {
+  showMainWindow(false);
+  centerOnPrimary();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    saveSettings({ window: { bounds: mainWindow.getBounds(), displayId: String(screen.getPrimaryDisplay().id) } });
+  }
+}
+
+/* 钉选/边缘唤醒统一使用更严格的置顶层，避免被普通窗口或 Alt+Tab 切换覆盖 */
+const STRICT_TOPMOST_LEVEL = 'screen-saver';
+
+let tempRaiseTimer = null;
+let tempRaised = false;
+/* 目前開啟中的模態／次級選單層數；>0 時視窗一律維持不透明 */
+let modalDepth = 0;
+/* 滑鼠是否停在行事曆視窗內（由渲染端 hover 事件同步） */
+let hoverReveal = false;
+/* 是否正由邊緣喚醒暫時置頂 */
+let edgeActive = false;
+let windowState = 'idle';
+let lastWindowState = 'idle';
+let pointerInside = false;
+let pointerInEdge = false;
+let edgeBeforeModal = false;
+let noneSettleTimer = null;
+let mainWindowShown = false;
+let modalTransitionUntil = 0;
+let modalSettleTimer = null;
+let raisedForModal = false;
+
+function broadcastPin(on) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send('win:pin-state', Boolean(on)); } catch { /* ignore */ }
+  }
+}
+
+/* 統一視窗狀態：pinned > modal > edge > tempRaise > hoverReveal > idle
+   任何會改動置頂或透明度的入口都只呼叫這裡，避免狀態互相覆蓋。 */
+function applyWindowState(_reason) {
+  if (!mainWindow || mainWindow.isDestroyed()) return windowState;
+  /* Modal 開啟時優先於降層、失焦、滑鼠移出與邊緣喚醒收斂，避免設定面板被壓回底層 */
+  if (modalDepth > 0) {
+    mainWindow.setAlwaysOnTop(true, STRICT_TOPMOST_LEVEL);
+    mainWindow.setOpacity(1);
+    windowState = 'modal';
+    lastWindowState = 'modal';
+    return windowState;
+  }
+  const s = loadSettings();
+  const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
+  /* 「永不觸發」模式先清掉所有 hover / 邊緣喚醒狀態，避免殘留不透明或臨時置頂。 */
+  if (revealMode !== 'hover') {
+    hoverReveal = false;
+    pointerInEdge = false;
+    edgeActive = false;
+    clearTimeout(edgeRestoreTimer);
+    edgeRestoreTimer = null;
+  }
+  const baseOpacity = s.alwaysOnTop || s.appearance.neverTransparent
+    ? 1
+    : Math.max(0.2, Math.min(1, Number(s.appearance.opacity) || 0.9));
+
+  let next = 'idle';
+  if (s.alwaysOnTop) next = 'pinned';
+  else if (edgeActive) next = 'edge';
+  else if (tempRaised) next = 'tempRaise';
+  else if (hoverReveal) next = 'hoverReveal';
+
+  const wasTopmost = lastWindowState === 'pinned'
+    || lastWindowState === 'edge'
+    || lastWindowState === 'tempRaise';
+  const isTopmost = next === 'pinned'
+    || next === 'edge' || next === 'tempRaise';
+
+  if (isTopmost) {
+    mainWindow.setAlwaysOnTop(true, STRICT_TOPMOST_LEVEL);
+    mainWindow.setOpacity(1);
+  } else {
+    mainWindow.setAlwaysOnTop(false, STRICT_TOPMOST_LEVEL);
+    mainWindow.setOpacity(next === 'hoverReveal' ? 1 : baseOpacity);
+    /* 從置頂狀態退回一般層級時，顯式把視窗壓回下層；
+       hover 維持且游標仍在窗內時例外，避免設定面板關閉造成誤下沉 */
+    if (wasTopmost && !(next === 'hoverReveal' && (pointerInside || pointerInEdge))) lowerMainWindow();
+  }
+  windowState = next;
+  lastWindowState = next;
+  return next;
+}
+
+/* 将窗口限制在当前屏幕 workArea 内，避免启动时沿用旧显示器坐标 */
+function syncMainWindowWorkArea() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+  const b = mainWindow.getBounds();
+  const disp = screen.getDisplayMatching(b);
+  const wa = (disp && (disp.workArea || disp.bounds)) || screen.getPrimaryDisplay().workArea;
+  if (!wa) return;
+  const next = clampBoundsToWorkArea(b, wa);
+  if (next.x !== b.x || next.y !== b.y || next.width !== b.width || next.height !== b.height) {
+    mainWindow.setBounds(next);
+  }
+}
+
+/* 启动时显式跑一遍完整状态机，确保与手动置顶一次后的窗口层级、透明度和边缘轮询一致 */
+function initializeMainWindowRuntime(reason = 'startup') {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  syncMainWindowWorkArea();
+  applyWindowState(reason);
+  startEdgeRevealPolling();
+  if (loadSettings().alwaysOnTop) reassertPinnedTopmost();
+}
+
+function showMainWindow(raise = false) {
+  clearNoneSettle();
+  if (!mainWindow) createMainWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindowShown = true;
+  const s = loadSettings();
+  /* 釘選＝常駐最上層且永遠不透明；未釘選＝一般層級，只有一次性置頂會短暫上浮。 */
+  if (s.alwaysOnTop) {
+    applyWindowState('show-pinned');
+    broadcastPin(true);
+    return;
+  }
+  if (raise) {
+    tempRaised = true;
+    applyWindowState('show-raise');
+    clearTimeout(tempRaiseTimer);
+    tempRaiseTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || !tempRaised) return;
+      tempRaised = false;
+      applyWindowState('raise-timeout');
+      broadcastPin(Boolean(loadSettings().alwaysOnTop));
+    }, 6000);
+  } else {
+    applyWindowState('show-idle');
+    broadcastPin(false);
+  }
+}
+
+/* 冷启动：托盘已建立后立即显示主窗口，但不抢当前焦点 */
+function showMainWindowInactive() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindowShown && mainWindow.isVisible()) return;
+  clearNoneSettle();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.showInactive();
+  mainWindowShown = true;
+  const s = loadSettings();
+  /* 冷启动只应用非置顶的 idle 状态；不要强制 HWND_BOTTOM，
+     否则窗口会被压到桌面/其他窗口后面，看起来像只剩托盘图标 */
+  applyWindowState('startup-inactive');
+  if (s.alwaysOnTop) reassertPinnedTopmost();
+  broadcastPin(Boolean(s.alwaysOnTop));
+}
+
+function toggleMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+  } else {
+    showMainWindow(true);
+  }
+}
+
+/* ==================================================================
+ * 托盤圖示
+ * ================================================================== */
+function trayIconPath() {
+  return path.join(__dirname, 'src', 'assets', 'tray.png');
+}
+
+function createTray() {
+  const s = loadSettings();
+  if (!s.tray.enabled) {
+    if (tray) { tray.destroy(); tray = null; }
+    return;
+  }
+  if (tray) return;
+
+  let img = nativeImage.createFromPath(trayIconPath());
+  if (img.isEmpty()) img = nativeImage.createEmpty();
+
+  tray = new Tray(img);
+  tray.setToolTip(mainT('appName'));
+
+  const behaviors = Object.assign({
+    click: 'bubble',
+    dblclick: 'raiseOnce',
+    rightClick: 'menu',
+    ctrlClick: 'pin',
+    ctrlRightClick: 'menu',
+    hover: 'bubble'
+  }, s.tray.behaviors || {});
+
+  /* 單擊與雙擊會連續觸發，延遲一點等雙擊判定，避免「點兩下變成兩次單擊」 */
+  let clickTimer = null;
+  tray.on('click', (e) => {
+    const ctrl = Boolean(e && e.ctrlKey);
+    const action = ctrl ? behaviors.ctrlClick : behaviors.click;
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+    clickTimer = setTimeout(() => { clickTimer = null; runTrayAction(action); }, 230);
+  });
+  tray.on('double-click', () => {
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+    runTrayAction(behaviors.dblclick);
+  });
+  tray.on('right-click', (e) => {
+    const ctrl = Boolean(e && e.ctrlKey);
+    runTrayAction(ctrl ? behaviors.ctrlRightClick : behaviors.rightClick);
+  });
+  tray.on('mouse-enter', () => {
+    if (behaviors.hover === 'none') return;
+    cancelHideBubble();
+    /* 移入是「顯示」，不是「切換」，否則游標來回移動會讓氣泡一閃一閃 */
+    if (behaviors.hover === 'bubble') showBubble();
+    else runTrayAction(behaviors.hover);
+  });
+}
+
+/* 托盤動作：顯示並一次性置頂 / 置頂視窗 / 新增事件 / 讀剪貼簿 / 氣泡 / 搜尋 / 設定 / 選單 */
+function runTrayAction(action) {
+  switch (action) {
+    case 'raiseOnce': if (tempRaised || loadSettings().alwaysOnTop) { setAlwaysOnTop(false); break; }
+      showMainWindow(true);
+      break;
+    case 'pin':
+      showMainWindow(false);
+      setAlwaysOnTop(!Boolean(loadSettings().alwaysOnTop));
+      break;
+    case 'newEvent':
+      sendToRenderer('open-new-event');
+      break;
+    case 'importClipboard':
+      sendToRenderer('open-import');
+      break;
+    case 'bubble':
+      toggleBubble();
+      break;
+    case 'search':
+      sendToRenderer('focus-search');
+      break;
+    case 'settings':
+      sendToRenderer('open-settings');
+      break;
+    case 'menu':
+      if (tray && !tray.isDestroyed()) tray.popUpContextMenu(buildTrayMenu());
+      break;
+    default:
+      break;
+  }
+}
+
+function buildTrayMenu() {
+  const onTop = Boolean(loadSettings().alwaysOnTop);
+  return Menu.buildFromTemplate([
+    { label: mainT('showCalendar'), click: () => showMainWindow(false) },
+    { label: mainT('resetWindowPosition'), click: () => resetMainWindowPosition() },
+    { label: onTop ? mainT('unpinCalendar') : mainT('pinCalendar'), click: () => setAlwaysOnTop(!onTop) },
+    { label: mainT('raiseOnce'), click: () => showMainWindow(true) },
+    { type: 'separator' },
+    { label: mainT('newEvent'), click: () => sendToRenderer('open-new-event') },
+    { label: mainT('importClipboard'), click: () => sendToRenderer('open-import') },
+    { type: 'separator' },
+    { label: mainT('settings'), click: () => sendToRenderer('open-settings') },
+    { label: mainT('quit'), click: () => app.quit() }
+  ]);
+}
+
+function sendToRenderer(channel) {
+  if (!mainWindow) createMainWindow();
+  showMainWindow(true);
+  const send = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel);
+  };
+  if (mainWindow.webContents.isLoading()) mainWindow.webContents.once('did-finish-load', send);
+  else send();
+}
+
+/* 把主視窗壓到所有視窗的最下層（Windows：SetWindowPos HWND_BOTTOM） */
+function lowerMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  /* modal 開啟時不得被任何滑鼠/失焦路徑壓回底層 */
+  if (modalDepth > 0) return;
+  try { mainWindow.setAlwaysOnTop(false, 'floating'); } catch { /* ignore */ }
+  try {
+    const buf = mainWindow.getNativeWindowHandle();
+    const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0) : BigInt(buf.readUInt32LE(0));
+    /* SWP_NOSIZE 0x1 | SWP_NOMOVE 0x2 | SWP_NOACTIVATE 0x10 = 0x13 */
+    const ps = "Add-Type -Name U -Namespace W -MemberDefinition "
+      + "'[DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);'; "
+      + "[W.U]::SetWindowPos([IntPtr]" + hwnd + ", [IntPtr]1, 0, 0, 0, 0, 0x13) | Out-Null";
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true }, () => {});
+  } catch { /* ignore */ }
+}
+
+function clearNoneSettle() {
+  if (noneSettleTimer) {
+    clearTimeout(noneSettleTimer);
+    noneSettleTimer = null;
+  }
+}
+
+function clearModalSettle() {
+  if (modalSettleTimer) {
+    clearTimeout(modalSettleTimer);
+    modalSettleTimer = null;
+  }
+}
+
+/* modal 关闭完成后的统一退场：none 模式未钉选时直接回到底层 */
+function settleNoneModeAfterModal() {
+  const s = loadSettings();
+  if (modalDepth > 0 || s.alwaysOnTop
+      || normalizeRevealMode(s.appearance && s.appearance.revealMode) !== 'none') return;
+  pointerInside = false;
+  pointerInEdge = false;
+  hoverReveal = false;
+  edgeActive = false;
+  edgeTriggered = false;
+  edgeHoverAt = 0;
+  tempRaised = false;
+  clearTimeout(tempRaiseTimer);
+  clearTimeout(edgeRestoreTimer);
+  applyWindowState('modal-close-settle');
+  lowerMainWindow();
+}
+
+/* none 模式的唯一降层出口：只在下一次事件循环确认指针确实在窗外时执行一次 */
+function settleNoneMode(reason = 'none-settle') {
+  clearNoneSettle();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const s = loadSettings();
+  if (s.alwaysOnTop || modalDepth > 0 || Date.now() < modalTransitionUntil
+      || normalizeRevealMode(s.appearance && s.appearance.revealMode) !== 'none') return;
+  const b = mainWindow.getBounds();
+  const c = screen.getCursorScreenPoint();
+  const inside = c.x >= b.x && c.x <= b.x + b.width
+    && c.y >= b.y && c.y <= b.y + b.height;
+  if (inside) return;
+  pointerInside = false;
+  pointerInEdge = false;
+  hoverReveal = false;
+  edgeActive = false;
+  edgeTriggered = false;
+  edgeHoverAt = 0;
+  tempRaised = false;
+  clearTimeout(tempRaiseTimer);
+  clearTimeout(edgeRestoreTimer);
+  applyWindowState(reason);
+  lowerMainWindow();
+}
+
+function scheduleNoneSettle(reason = 'none-settle') {
+  if (noneSettleTimer) return;
+  noneSettleTimer = setTimeout(() => {
+    noneSettleTimer = null;
+    settleNoneMode(reason);
+  }, 260);
+}
+
+function setAlwaysOnTop(flag) {
+  clearNoneSettle();
+  /* 釘選＝視窗提到最上層並保持，且一律不透明；取消釘選＝回到一般層級，
+     但仍不進工作列、也不會被 Win+M 收掉（見 createMainWindow 的 minimize 處理）。
+     取消釘選不改動視窗位置，避免使用者找不到視窗。 */
+  saveSettings({ alwaysOnTop: Boolean(flag) });
+  /* Toolbar pin or tray pin toggle collapses the toolbar popup. */
+  collapseBubble('pin-toggle');
+  tempRaised = false;
+  edgeActive = false;
+  clearTimeout(tempRaiseTimer);
+  clearTimeout(edgeRestoreTimer);
+  applyWindowState('pin-change');
+  broadcastPin(Boolean(flag));
+  return Boolean(flag);
+}
+
+/* 子面板开启、失焦或焦点切换后，若仍处于钉选状态，再补一次严格置顶。 */
+function reassertPinnedTopmost() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!loadSettings().alwaysOnTop) return;
+  try {
+    mainWindow.setAlwaysOnTop(true, STRICT_TOPMOST_LEVEL);
+    mainWindow.moveTop();
+  } catch { /* ignore */ }
+}
+
+/* ==================================================================
+ * 今日行程氣泡
+ * ================================================================== */
+function createBubbleWindow() {
+  if (bubbleWindow && !bubbleWindow.isDestroyed()) return bubbleWindow;
+
+  bubbleWindow = new BrowserWindow({
+    width: 420,
+    height: 470,
+    frame: false,
+    transparent: false,
+    backgroundColor: bubbleBackground(loadSettings().appearance && loadSettings().appearance.theme),
+    resizable: false,
+    movable: false,
+    show: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  bubbleWindow.loadFile(path.join(__dirname, 'src/bubble.html'));
+  bubbleWindow.setAlwaysOnTop(true, 'floating');
+  /* Collapse toolbar popup on blur/hide and reset hover/open state. */
+  bubbleWindow.on('blur', () => collapseBubble('bubble-blur'));
+  bubbleWindow.on('hide', resetBubbleState);
+  bubbleWindow.on('closed', () => {
+    bubbleWindow = null;
+    resetBubbleState();
+  });
+  return bubbleWindow;
+}
+
+function showBubble() {
+  const win = createBubbleWindow();
+  bubbleOpen = true;
+  bubbleHovering = false;
+  cancelHideBubble();
+  const s = loadSettings();
+
+  let anchor = null;
+  try { if (tray) anchor = tray.getBounds(); } catch { anchor = null; }
+  if (!anchor || (!anchor.width && !anchor.height)) {
+    const wa = screen.getPrimaryDisplay().workArea;
+    anchor = { x: wa.x + wa.width - 120, y: wa.y + wa.height - 60, width: 40, height: 40 };
+  }
+
+  const disp = screen.getDisplayMatching(anchor);
+  const wa = disp.workArea;
+  const { width: w, height: h } = win.getBounds();
+
+  let x = Math.round(anchor.x + anchor.width / 2 - w / 2);
+  /* 與圖示保留 2px 重疊當作「橋接」，滑鼠移過去不會中途觸發 mouseout */
+  let y = Math.round(anchor.y - h + 2);
+
+  x = Math.max(wa.x + 6, Math.min(x, wa.x + wa.width - w - 6));
+  if (y < wa.y + 6) y = Math.min(wa.y + 6, anchor.y + anchor.height - 2);
+
+  win.setBounds({ x, y, width: w, height: h });
+  /* 今日行程氣泡是獨立提示窗，不受行事曆透明度設定影響 */
+  win.setOpacity(1);
+  win.showInactive();
+  win.webContents.send('bubble:refresh');
+}
+
+let bubbleHideTimer = null;
+
+function scheduleHideBubble(delay = 600) {
+  clearTimeout(bubbleHideTimer);
+  bubbleHideTimer = setTimeout(() => {
+    if (!bubbleWindow || bubbleWindow.isDestroyed() || !bubbleWindow.isVisible()) return;
+    /* 游標若仍在氣泡內（含邊緣 8px 容差），就不關閉，繼續等 */
+    try {
+      const b = bubbleWindow.getBounds();
+      const p = screen.getCursorScreenPoint();
+      const inside = p.x >= b.x - 8 && p.x <= b.x + b.width + 8
+        && p.y >= b.y - 8 && p.y <= b.y + b.height + 8;
+      if (inside) { scheduleHideBubble(400); return; }
+      /* 游標還在托盤圖示上也不要關 */
+      try {
+        const tb = tray && !tray.isDestroyed() ? tray.getBounds() : null;
+        if (tb && p.x >= tb.x - 4 && p.x <= tb.x + tb.width + 4
+          && p.y >= tb.y - 4 && p.y <= tb.y + tb.height + 4) {
+          scheduleHideBubble(400);
+          return;
+        }
+      } catch { /* ignore */ }
+    } catch { /* ignore */ }
+    hideBubble();
+  }, delay);
+}
+
+function cancelHideBubble() {
+  clearTimeout(bubbleHideTimer);
+  bubbleHideTimer = null;
+}
+
+function resetBubbleState() {
+  bubbleOpen = false;
+  bubbleHovering = false;
+  cancelHideBubble();
+}
+
+function hideBubble(reason = 'hide') {
+  resetBubbleState();
+  if (bubbleWindow && !bubbleWindow.isDestroyed()) {
+    try { bubbleWindow.webContents.send('bubble:collapsed', { reason }); } catch { /* ignore */ }
+    if (bubbleWindow.isVisible()) bubbleWindow.hide();
+  }
+}
+
+function collapseBubble(reason = 'collapse') {
+  hideBubble(reason);
+}
+
+function toggleBubble() {
+  if (bubbleWindow && !bubbleWindow.isDestroyed() && (bubbleOpen || bubbleWindow.isVisible())) hideBubble('toggle');
+  else showBubble();
+}
+
+/* ==================================================================
+ * 邊緣喚醒：全域滑鼠輪詢
+ * Electron 沒有全域 mousemove 事件，只能定時讀取游標座標。
+ * 只有「視窗貼齊該邊緣／角落 + 游標進入觸發距離 + 方位有勾選」才生效。
+ * ================================================================== */
+let edgePollTimer = null;
+let edgeHoverAt = 0;
+let edgeCueOn = false;
+let edgeCueZone = '';
+let edgeCueSize = 0;
+let edgeTriggered = false;
+let edgeRestoreTimer = null;
+/* 主进程维护的修饰键状态：由主窗口 keydown/keyup/mousemove 同步，供边缘轮询判定 */
+let modifierState = { ctrl: false, alt: false };
+
+function edgeZonesOf(a) {
+  const valid = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
+  if (Array.isArray(a.edgeZones) && a.edgeZones.length) {
+    return a.edgeZones.filter((z) => valid.includes(z));
+  }
+  return a.edgeZone && a.edgeZone !== 'c' ? [a.edgeZone] : [];
+}
+
+function edgeZoneEdges(zone) {
+  return {
+    nw: ['n', 'w'], n: ['n'], ne: ['n', 'e'],
+    w: ['w'], e: ['e'], sw: ['s', 'w'], s: ['s'], se: ['s', 'e']
+  }[zone] || [];
+}
+
+function edgeHitZones(cursor, b, wa, size, zones) {
+  const inside = cursor.x >= wa.x && cursor.x <= wa.x + wa.width
+    && cursor.y >= wa.y && cursor.y <= wa.y + wa.height;
+  if (!inside) return [];
+  const near = {
+    n: cursor.y <= wa.y + size,
+    s: cursor.y >= wa.y + wa.height - size,
+    w: cursor.x <= wa.x + size,
+    e: cursor.x >= wa.x + wa.width - size
+  };
+  const stick = {
+    n: Math.abs(b.y - wa.y) <= 24,
+    s: Math.abs(b.y + b.height - (wa.y + wa.height)) <= 24,
+    w: Math.abs(b.x - wa.x) <= 24,
+    e: Math.abs(b.x + b.width - (wa.x + wa.width)) <= 24
+  };
+  return zones.filter((z) => edgeZoneEdges(z).every((e) => near[e] && stick[e]));
+}
+
+function setEdgeCue(on, zone) {
+  const nextOn = Boolean(on);
+  const nextZone = nextOn ? (zone || '') : '';
+  const nextSize = Math.max(4, Math.min(24, Number(loadSettings().appearance.edgeTriggerSize) || 8));
+  if (edgeCueOn === nextOn && edgeCueZone === nextZone && edgeCueSize === nextSize) return;
+  edgeCueOn = nextOn;
+  edgeCueZone = nextZone;
+  edgeCueSize = nextSize;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('edge:cue', { on: nextOn, zone: nextZone, size: nextSize });
+    } catch { /* ignore */ }
+  }
+}
+
+function revealFromEdge() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  clearNoneSettle();
+  const s = loadSettings();
+  if (normalizeRevealMode(s.appearance && s.appearance.revealMode) !== 'hover') return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.showInactive();
+  edgeActive = true;
+  clearTimeout(edgeRestoreTimer);
+  applyWindowState('edge-reveal');
+  try { mainWindow.moveTop(); } catch { /* ignore */ }
+}
+
+function restoreAfterEdge() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (modalDepth > 0 || Date.now() < modalTransitionUntil) {
+    applyWindowState('edge-modal-hold');
+    return;
+  }
+  const b = mainWindow.getBounds();
+  const c = screen.getCursorScreenPoint();
+  const inside = c.x >= b.x && c.x <= b.x + b.width
+    && c.y >= b.y && c.y <= b.y + b.height;
+  const s = loadSettings();
+  const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
+  /* 延遲到期時若游標已回到行事曆內，且仍是 hover 模式，繼續維持 edge 臨時置頂 */
+  if (inside && revealMode === 'hover' && !tempRaised && !s.alwaysOnTop && modalDepth === 0) {
+    edgeActive = true;
+    applyWindowState('edge-hold');
+    return;
+  }
+  edgeActive = false;
+  edgeTriggered = false;
+  clearTimeout(edgeRestoreTimer);
+  edgeRestoreTimer = null;
+  applyWindowState('edge-restore');
+}
+
+/* 边缘唤醒被停用、跨屏或显示器切换时，立即退出临时置顶状态 */
+function resetEdgeState(reason) {
+  edgeHoverAt = 0;
+  edgeTriggered = false;
+  if (!edgeActive) return;
+  edgeActive = false;
+  clearTimeout(edgeRestoreTimer);
+  applyWindowState(reason);
+}
+
+function edgeRevealTick() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const s = loadSettings();
+  const a = s.appearance || {};
+  const triggerMode = normalizeRevealMode(a.revealMode);
+  const required = a.revealMods || {};
+  const requireCtrl = Boolean(required.ctrl);
+  const requireAlt = Boolean(required.alt);
+  const ctrlHeld = Boolean(modifierState.ctrl);
+  const altHeld = Boolean(modifierState.alt);
+  const modsOk = (!requireCtrl || ctrlHeld) && (!requireAlt || altHeld);
+  const b = mainWindow.getBounds();
+  const cursor = screen.getCursorScreenPoint();
+  const insideWindow = cursor.x >= b.x && cursor.x <= b.x + b.width
+    && cursor.y >= b.y && cursor.y <= b.y + b.height;
+
+  if (insideWindow !== pointerInside) {
+    pointerInside = insideWindow;
+    if (insideWindow && triggerMode === 'hover' && modsOk && !s.alwaysOnTop
+        && modalDepth === 0 && !tempRaised) {
+      hoverReveal = true;
+      applyWindowState('pointer-inside');
+    } else if (!insideWindow && !edgeActive && !tempRaised && !s.alwaysOnTop
+        && Date.now() >= modalTransitionUntil) {
+      hoverReveal = false;
+      applyWindowState(modalDepth > 0 ? 'pointer-modal-hold' : 'pointer-leave');
+    }
+  }
+
+  /* 只有「鼠标移入」模式允许边缘唤醒；永不触发模式直接清空唤醒状态。 */
+  if (triggerMode !== 'hover') {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    edgeHoverAt = 0;
+    const wasRevealed = edgeActive || hoverReveal;
+    edgeActive = false;
+    hoverReveal = false;
+    clearTimeout(edgeRestoreTimer);
+    edgeRestoreTimer = null;
+    if (wasRevealed) applyWindowState('edge-mode-disabled');
+    return;
+  }
+
+  const zones = edgeZonesOf(a);
+  const rawSize = Number(a.edgeTriggerSize) || 0;
+  /* 提示带与命中带固定在 4~24px，避免设定值与实际热区不一致。 */
+  const size = rawSize > 0 ? Math.max(4, Math.min(24, rawSize)) : 0;
+  if (!zones.length || size <= 0) {
+    setEdgeCue(false);
+    resetEdgeState('edge-disabled');
+    return;
+  }
+  const disp = screen.getDisplayMatching(b);
+  const cursorDisp = screen.getDisplayNearestPoint(cursor);
+  if (!disp || !cursorDisp || String(disp.id) !== String(cursorDisp.id)) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    resetEdgeState('edge-display-change');
+    return;
+  }
+  const wa = disp.workArea || disp.bounds;
+  const spans = screen.getAllDisplays().some((x) => String(x.id) !== String(disp.id)
+    && b.x < x.bounds.x + x.bounds.width && b.x + b.width > x.bounds.x
+    && b.y < x.bounds.y + x.bounds.height && b.y + b.height > x.bounds.y);
+  if (spans) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    resetEdgeState('edge-span');
+    return;
+  }
+  const hit = edgeHitZones(cursor, b, wa, size, zones);
+  pointerInEdge = hit.length > 0;
+  if (!hit.length) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    edgeHoverAt = 0;
+    /* 游标离开边缘带，但只要还在行事历窗口内，就维持 edge 临时置顶 */
+    if (insideWindow && edgeActive) {
+      clearTimeout(edgeRestoreTimer);
+      edgeRestoreTimer = null;
+      return;
+    }
+    if (edgeTriggered || edgeActive) {
+      edgeTriggered = false;
+      edgeActive = false;
+      clearTimeout(edgeRestoreTimer);
+      edgeRestoreTimer = setTimeout(restoreAfterEdge, 280);
+    }
+    return;
+  }
+  /* 命中热区但修饰键条件未满足：只收起提示，不唤醒。 */
+  if (!modsOk) {
+    setEdgeCue(false);
+    pointerInEdge = false;
+    edgeHoverAt = 0;
+    if (process.env.DESKCAL_DEBUG_EDGE === '1') {
+      console.log('[edge] modifier blocked', {
+        triggerMode, requireCtrl, requireAlt, ctrlHeld, altHeld, zone: hit[0]
+      });
+    }
+    return;
+  }
+  if (!edgeHoverAt) edgeHoverAt = Date.now();
+  setEdgeCue(true, hit[0]);
+  const dwell = Math.max(0, Number(a.edgeDwellMs) || 0);
+  if (process.env.DESKCAL_DEBUG_EDGE === '1') {
+    console.log('[edge] hit', {
+      triggerMode, requireCtrl, requireAlt, ctrlHeld, altHeld,
+      zones: zones.length, size, zone: hit[0], dwell,
+      waited: Date.now() - edgeHoverAt, edgeActive
+    });
+  }
+  if (!edgeTriggered && Date.now() - edgeHoverAt >= dwell) {
+    edgeTriggered = true;
+    revealFromEdge();
+  }
+}
+
+function startEdgeRevealPolling() {
+  if (edgePollTimer) return;
+  edgePollTimer = setInterval(edgeRevealTick, 80);
+}
+
+/* ==================================================================
+ * 透明度動畫
+ * ================================================================== */
+function animateOpacity(target) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  clearInterval(opacityTimer);
+  const from = mainWindow.getOpacity();
+  const to = Math.max(0.2, Math.min(1, target));
+  if (Math.abs(to - from) < 0.01) { mainWindow.setOpacity(to); return; }
+  const steps = 8;
+  let i = 0;
+  opacityTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) { clearInterval(opacityTimer); return; }
+    i++;
+    mainWindow.setOpacity(from + ((to - from) * i) / steps);
+    if (i >= steps) clearInterval(opacityTimer);
+  }, 16);
+}
+
+/* ==================================================================
+ * 全域熱鍵
+ * ================================================================== */
+function registerHotkey(accelerator) {
+  globalShortcut.unregisterAll();
+  if (!accelerator) return { ok: true };
+  try {
+    const ok = globalShortcut.register(accelerator, () => {
+      if (!mainWindow) { createMainWindow(); return; }
+      if (mainWindow.isVisible() && mainWindow.isFocused() && mainWindow.isAlwaysOnTop()) {
+        mainWindow.hide();
+      } else {
+        showMainWindow(true);
+      }
+    });
+    return { ok, accelerator };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+}
+
+/* ==================================================================
+ * Google OAuth
+ * ================================================================== */
+function base64url(buf) {
+  return Buffer.from(buf).toString('base64')
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function readToken() {
+  try { return JSON.parse(fs.readFileSync(tokenPath(), 'utf8')); } catch { return null; }
+}
+
+function writeToken(token) {
+  fs.mkdirSync(path.dirname(tokenPath()), { recursive: true });
+  fs.writeFileSync(tokenPath(), JSON.stringify(token, null, 2), 'utf8');
+}
+
+async function exchangeCode(code, verifier, redirectUri) {
+  const s = loadSettings();
+  const clientId = resolveGoogleClientId(s);
+  const clientSecret = resolveGoogleClientSecret(s);
+  if (!clientId) throw new Error('尚未設定 OAuth Client ID');
+  if (!verifier) throw new Error('缺少 PKCE code_verifier');
+  const body = new URLSearchParams({
+    client_id: clientId,
+    code,
+    code_verifier: verifier,
+    redirect_uri: redirectUri,
+    grant_type: 'authorization_code'
+  });
+  /* 桌面端優先使用 PKCE；只有使用者填入 Secret 時才附帶 */
+  if (clientSecret) body.set('client_secret', clientSecret);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = String(data.error_description || data.error || '');
+    if (/client_secret is missing/i.test(msg)) {
+      throw new Error('Google 要求 Client Secret：請在設定中填入對應的 OAuth Client Secret 後重試');
+    }
+    throw new Error(msg || '權杖交換失敗');
+  }
+
+  return {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: Date.now() + (data.expires_in || 3600) * 1000,
+    scope: data.scope || ''
+  };
+}
+
+function normalizeEmail(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+async function fetchUserProfile(accessToken) {
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: 'Bearer ' + accessToken }
+    });
+    if (!res.ok) return { email: '', sub: '', name: '' };
+    const j = await res.json().catch(() => ({}));
+    return {
+      email: normalizeEmail(j.email),
+      sub: String(j.sub || '').trim(),
+      name: String(j.name || '').trim()
+    };
+  } catch { return { email: '', sub: '', name: '' }; }
+}
+
+function connectGoogle() {
+  if (authInFlight) return authInFlight;
+
+  authInFlight = new Promise((resolve, reject) => {
+    const s = loadSettings();
+    const clientId = resolveGoogleClientId(s);
+    if (!clientId) {
+      authInFlight = null;
+      reject(new Error('尚未設定有效的 OAuth 用戶端 ID（需為 xxx.apps.googleusercontent.com）'));
+      return;
+    }
+
+    const verifier = base64url(crypto.randomBytes(48));
+    const challenge = base64url(crypto.createHash('sha256').update(verifier).digest());
+    const state = base64url(crypto.randomBytes(24));
+
+    let settled = false;
+    let timer = null;
+    let server = null;
+
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      authInFlight = null;
+      clearTimeout(timer);
+      try { if (server) server.close(); } catch { /* ignore */ }
+      if (err) reject(err); else resolve(value);
+    };
+
+    server = http.createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (url.pathname !== '/') { res.writeHead(404); res.end(); return; }
+
+      const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title}</title>
+        <body style="font-family:'Microsoft JhengHei',-apple-system,sans-serif;background:#1a1a1a;color:#d8d8d8;
+                     display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+          <div style="text-align:center">
+            <h2 style="font-weight:500">${title}</h2>
+            <p style="color:#8a8a8a">${body}</p>
+          </div>
+        </body>`;
+
+      const err = url.searchParams.get('error');
+      if (err) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(page('授權未完成', '可以關閉此頁面，回到行事曆視窗重試。'));
+        finish(new Error('授權被取消：' + err));
+        return;
+      }
+
+      const returnedState = url.searchParams.get('state');
+      if (!returnedState || returnedState !== state) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('invalid state');
+        finish(new Error('授權狀態驗證失敗，請重試'));
+        return;
+      }
+
+      const code = url.searchParams.get('code');
+      if (!code) { res.writeHead(400); res.end('missing code'); return; }
+
+      try {
+        const token = await exchangeCode(code, verifier, `http://127.0.0.1:${server.address().port}`);
+        const profile = await fetchUserProfile(token.access_token);
+        const list = readAccounts();
+        const exist = list.find((a) => {
+          const aEmail = normalizeEmail(a.email);
+          const aId = String(a.accountId || '').trim();
+          return (profile.email && aEmail === profile.email)
+            || (profile.sub && aId === profile.sub);
+        });
+        const tokenPatch = Object.fromEntries(
+          Object.entries(token).filter(([, v]) => v !== undefined)
+        );
+        if (exist) {
+          Object.assign(exist, tokenPatch, {
+            email: profile.email || exist.email || '',
+            name: profile.name || exist.name || profile.email || 'Google 帳號',
+            accountId: profile.sub || exist.accountId || ''
+          });
+        } else {
+          list.push({
+            id: 'acc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            accountId: profile.sub || '',
+            email: profile.email || '',
+            name: profile.name || profile.email || 'Google 帳號',
+            ...tokenPatch
+          });
+        }
+        writeAccounts(list);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(page('授權成功', '已連線 Google 行事曆，可以關閉此頁面。'));
+        finish(null, { ok: true, email });
+      } catch (e) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(page('授權失敗', String(e.message || e)));
+        finish(e);
+      }
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const redirectUri = `http://127.0.0.1:${server.address().port}`;
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: SCOPES.join(' '),
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        access_type: 'offline',
+        prompt: 'consent',
+        state
+      });
+      shell.openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + params.toString());
+    });
+
+    timer = setTimeout(() => finish(new Error('授權逾時，請重試')), 5 * 60 * 1000);
+  });
+
+  return authInFlight;
+}
+
+async function getAccessToken(accountId) {
+  const token = findAccount(accountId);
+  if (!token || !token.access_token) throw new Error('尚未連線 Google 行事曆');
+
+  if (token.expires_at && Date.now() < token.expires_at - 60_000) return token.access_token;
+  if (!token.refresh_token) throw new Error('授權已過期，請重新連線');
+
+  const s = loadSettings();
+  const clientId = resolveGoogleClientId(s);
+  const clientSecret = resolveGoogleClientSecret(s);
+  if (!clientId) throw new Error('尚未設定 OAuth Client ID');
+  const body = new URLSearchParams({
+    client_id: clientId,
+    refresh_token: token.refresh_token,
+    grant_type: 'refresh_token'
+  });
+  /* 桌面端優先使用 PKCE；只有使用者填入 Secret 時才附帶 */
+  if (clientSecret) body.set('client_secret', clientSecret);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = String(data.error_description || data.error || '');
+    if (/client_secret is missing/i.test(msg)) {
+      throw new Error('Google 要求 Client Secret：請在設定中填入對應的 OAuth Client Secret 後重試');
+    }
+    throw new Error(msg || '更新權杖失敗，請重新連線');
+  }
+
+  updateAccount(token.id, {
+    access_token: data.access_token,
+    expires_at: Date.now() + (data.expires_in || 3600) * 1000
+  });
+  return data.access_token;
+}
+
+/* ==================================================================
+ * Google Calendar API
+ * ================================================================== */
+async function gfetch(pathname, options = {}, accountId) {
+  const token = await getAccessToken(accountId);
+  const res = await fetch('https://www.googleapis.com/calendar/v3' + pathname, {
+    ...options,
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      ...(options.headers || {})
+    }
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = (data.error && data.error.message) || `Google API 錯誤 ${res.status}`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function normalizeEvent(raw, calendarId, color, accountId) {
+  const start = raw.start || {};
+  const end = raw.end || {};
+  return {
+    id: raw.id,
+    calendarId,
+    accountId: accountId || '',
+    key: accountId ? accountId + '::' + calendarId : calendarId,
+    title: raw.summary || '(無標題)',
+    description: raw.description || '',
+    location: raw.location || '',
+    allDay: Boolean(start.date),
+    start: start.dateTime || start.date,
+    end: end.dateTime || end.date,
+    color: color || '#6ea8f0',
+    status: raw.status || 'confirmed',
+    sourceType: 'google',
+    recurringEventId: raw.recurringEventId || null,
+    recurrence: raw.recurrence || null,
+    reminders: raw.reminders || null,
+    htmlLink: raw.htmlLink || ''
+  };
+}
+
+async function fetchCalendars() {
+  const accounts = readAccounts();
+  const s = loadSettings();
+  const picked = Array.isArray(s.google.selectedCalendars) ? s.google.selectedCalendars : null;
+  const out = [];
+  for (const acc of accounts) {
+    if (acc.enabled === false) continue;
+    try {
+      const data = await gfetch('/users/me/calendarList?minAccessRole=reader&maxResults=250', {}, acc.id);
+      (data.items || []).forEach((c) => {
+        const key = acc.id + '::' + c.id;
+        out.push({
+          key,
+          id: c.id,
+          accountId: acc.id,
+          accountEmail: acc.email || acc.name || '帳號',
+          name: c.summaryOverride || c.summary || c.id,
+          color: c.backgroundColor || '#6ea8f0',
+          primary: Boolean(c.primary),
+          writable: c.accessRole === 'owner' || c.accessRole === 'writer',
+          selected: picked === null ? true : picked.includes(key)
+        });
+      });
+    } catch { /* 單一帳號失敗不影響其他帳號 */ }
+  }
+  calendarCache = out;
+  return calendarCache;
+}
+
+function calendarByKey(key) {
+  if (!key) return null;
+  if (calendarCache.some((c) => c.key === key)) return calendarCache.find((c) => c.key === key);
+  return calendarCache.find((c) => c.id === key) || null;
+}
+
+function colorOf(calendarId) {
+  const hit = calendarCache.find((c) => c.key === calendarId || c.id === calendarId);
+  return hit ? hit.color : '#6ea8f0';
+}
+
+async function listEventsPaged(calId, timeMin, timeMax, maxPages, accountId) {
+  const out = [];
+  let pageToken = null;
+  for (let i = 0; i < maxPages; i++) {
+    const q = new URLSearchParams({
+      timeMin,
+      timeMax,
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      maxResults: '2500'
+    });
+    if (pageToken) q.set('pageToken', pageToken);
+    const data = await gfetch(`/calendars/${encodeURIComponent(calId)}/events?${q.toString()}`, {}, accountId);
+    out.push(...(data.items || []));
+    pageToken = data.nextPageToken;
+    if (!pageToken) break;
+  }
+  return out;
+}
+
+/* ==================================================================
+ * ICS / iCal
+ * ================================================================== */
+function unfoldIcs(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n[ \t]/g, '');
+}
+
+function decodeIcsText(value) {
+  return String(value || '')
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\');
+}
+
+function parseIcsDate(value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  if (/^\d{8}$/.test(v)) {
+    return {
+      date: new Date(Number(v.slice(0, 4)), Number(v.slice(4, 6)) - 1, Number(v.slice(6, 8))),
+      allDay: true
+    };
+  }
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(v);
+  if (!m) {
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : { date: d, allDay: false };
+  }
+  const date = m[7]
+    ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])))
+    : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  return { date, allDay: false };
+}
+
+function parseIcsEvents(icsText) {
+  const lines = unfoldIcs(icsText).split('\n');
+  const out = [];
+  let cur = null;
+
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') { cur = {}; continue; }
+    if (line === 'END:VEVENT') {
+      if (cur && cur.dtstart) {
+        const start = cur.dtstart.date;
+        const end = cur.dtend
+          ? cur.dtend.date
+          : (cur.dtstart.allDay
+            ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+            : start);
+        const uid = cur.uid || `${start.getTime()}-${out.length}`;
+        const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        out.push({
+          id: 'ics:' + uid,
+          calendarId: 'ics',
+          accountId: 'ics',
+          key: 'ics',
+          title: cur.summary || '(無標題)',
+          description: cur.description || '',
+          location: cur.location || '',
+          allDay: Boolean(cur.dtstart.allDay),
+          start: cur.dtstart.allDay ? ymd(start) : start.toISOString(),
+          end: cur.dtend && cur.dtend.allDay ? ymd(end) : end.toISOString(),
+          color: colorForIcsSource(),
+          status: 'confirmed',
+          recurringEventId: null,
+          recurrence: null,
+          reminders: null,
+          htmlLink: '',
+          sourceType: 'ics'
+        });
+      }
+      cur = null;
+      continue;
+    }
+    if (!cur) continue;
+
+    const i = line.indexOf(':');
+    if (i < 0) continue;
+    const left = line.slice(0, i);
+    const value = line.slice(i + 1);
+    const name = left.split(';')[0].toUpperCase();
+
+    if (name === 'UID') cur.uid = value.trim();
+    else if (name === 'SUMMARY') cur.summary = decodeIcsText(value);
+    else if (name === 'DESCRIPTION') cur.description = decodeIcsText(value);
+    else if (name === 'LOCATION') cur.location = decodeIcsText(value);
+    else if (name === 'DTSTART') cur.dtstart = parseIcsDate(value);
+    else if (name === 'DTEND') cur.dtend = parseIcsDate(value);
+  }
+
+  return out;
+}
+
+function normalizeIcsKey(sourceType, value) {
+  const v = String(value || '').trim();
+  return sourceType === 'file' ? v : v.replace(/\s+/g, '');
+}
+
+function maskIcsUrl(raw) {
+  const u = String(raw || '').trim();
+  if (!u) return '';
+  try {
+    const parsed = new URL(u);
+    const path = parsed.pathname.length > 16 ? parsed.pathname.slice(0, 16) + '…' : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host}${path}${parsed.search ? '?…' : ''}`;
+  } catch {
+    return u.length > 40 ? u.slice(0, 40) + '…' : u;
+  }
+}
+
+/* ICS 預設色依目前主題反相：dark -> #FFFFFF，light -> #000000 */
+function colorForIcsSource() {
+  const s = loadSettings();
+  return (s.appearance && s.appearance.theme === 'light') ? '#000000' : '#FFFFFF';
+}
+
+function normalizeIcsSources(s, allowLegacy = true) {
+  const list = Array.isArray(s && s.icsSources) ? s.icsSources : [];
+  const out = [];
+  const seen = new Map();
+  list.forEach((src, idx) => {
+    const url = String(src.url || src.icsUrl || '').trim();
+    const file = String(src.path || src.icsPath || '').trim();
+    const sourceType = (src.sourceType === 'file' || (!url && file)) && file ? 'file' : 'url';
+    const key = normalizeIcsKey(sourceType, sourceType === 'file' ? file : url);
+    if (!key) return;
+    const item = {
+      id: String(src.id || `ics-${idx + 1}`),
+      label: String(src.label || '').trim(),
+      group: String(src.group || '預設').trim() || '預設',
+      enabled: src.enabled !== false,
+      color: String(src.color || '').trim(),
+      sourceType,
+      url: sourceType === 'url' ? url : '',
+      path: sourceType === 'file' ? file : ''
+    };
+    const hit = seen.get(key);
+    if (hit) {
+      if (!hit.label && item.label) hit.label = item.label;
+      hit.enabled = hit.enabled || item.enabled;
+      return;
+    }
+    seen.set(key, item);
+    out.push(item);
+  });
+  if (out.length || !allowLegacy) return out;
+
+  const url = String((s && s.icsUrl) || '').trim();
+  const file = String((s && s.icsPath) || '').trim();
+  if (!url && !file) return [];
+  return [{
+    id: 'ics-legacy',
+    label: '',
+    group: '預設',
+    enabled: true,
+    sourceType: url ? 'url' : 'file',
+    url,
+    path: file
+  }];
+}
+
+function parseIcsCalendar(text) {
+  const raw = String(text || '');
+  const m = /^X-WR-CALNAME(?:;[^:]*)?:(.+)$/im.exec(raw);
+  return { events: parseIcsEvents(raw), calendarName: m ? m[1].trim() : '' };
+}
+
+function isLikelyIcsWebPage(url) {
+  const u = String(url || '').trim();
+  if (!/^https?:\/\//i.test(u)) return false;
+  if (/\.ics(?:$|[?#])/i.test(u)) return false;
+  if (/calendar\.google\.com\/calendar\/u\//i.test(u)) return true;
+  if (/calendar\.google\.com\/calendar\/r(?:[/?#]|$)/i.test(u)) return true;
+  return /calendar\.google\.com\/calendar\//i.test(u) && /[?&]cid=/i.test(u);
+}
+
+async function fetchIcsSource(source = {}) {
+  const src = typeof source === 'string'
+    ? (/^https?:\/\//i.test(source) ? { icsUrl: source } : { icsPath: source })
+    : source;
+  const url = String(src.url || src.icsUrl || '').trim();
+  const file = String(src.path || src.icsPath || '').trim();
+
+  if (url) {
+    if (isLikelyIcsWebPage(url)) {
+      throw new Error('這不是 iCal (.ics) 訂閱網址，請改用整合日曆中的 iCal 網址或匯出本機 .ics 檔');
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
+      const finalUrl = res.url || url;
+      const redirectHint = res.redirected ? `，已重導向至 ${maskIcsUrl(finalUrl)}` : '';
+      if (!res.ok) throw new Error(`ICS 下載失敗 (${res.status})${redirectHint}`);
+      const text = await res.text();
+      if (!/BEGIN:VCALENDAR/i.test(text)) {
+        throw new Error(`ICS 內容不是 VCALENDAR (${res.status})${redirectHint}`);
+      }
+      return parseIcsCalendar(text);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (file) {
+    return parseIcsCalendar(await fs.promises.readFile(file, 'utf8'));
+  }
+
+  throw new Error('請先填寫 ICS 網址或本機 .ics 路徑');
+}
+
+async function fetchIcsEvents(source = {}) {
+  const { events } = await fetchIcsSource(source);
+  return events;
+}
+
+/* ==================================================================
+ * IPC
+ * ================================================================== */
+ipcMain.handle('settings:get', () => {
+  const s = loadSettings();
+  if (s.google) s.google.clientSecret = '';
+  return s;
+});
+ipcMain.handle('settings:save', (_e, patch) => {
+  const cleanPatch = patch && typeof patch === 'object' ? { ...patch } : {};
+  if (cleanPatch.google && typeof cleanPatch.google === 'object') {
+    cleanPatch.google = { ...cleanPatch.google };
+    delete cleanPatch.google.clientSecret;
+  }
+  const next = saveSettings(cleanPatch);
+  if (cleanPatch.appearance && Object.prototype.hasOwnProperty.call(cleanPatch.appearance, 'locale')) {
+    setMainLocale(next.appearance && next.appearance.locale);
+    if (tray && !tray.isDestroyed()) tray.setToolTip(mainT('appName'));
+    if (bubbleWindow && !bubbleWindow.isDestroyed()) {
+      bubbleWindow.webContents.send('bubble:refresh');
+    }
+  }
+  if (cleanPatch.appearance && Object.prototype.hasOwnProperty.call(cleanPatch.appearance, 'theme')) {
+    applyTheme(next.appearance && next.appearance.theme);
+  }
+  if (cleanPatch.hotkey && cleanPatch.hotkey.toggle !== undefined) registerHotkey(next.hotkey.toggle);
+  if (cleanPatch.tray) createTray();
+  if (cleanPatch.appearance && cleanPatch.appearance.locked !== undefined && mainWindow) {
+    mainWindow.setResizable(!next.appearance.locked);
+    mainWindow.setMovable(!next.appearance.locked);
+  }
+  if (next.google) next.google.clientSecret = '';
+  return next;
+});
+
+function dialogParentWindow(event) {
+  const senderWindow = event && event.sender ? BrowserWindow.fromWebContents(event.sender) : null;
+  if (senderWindow && !senderWindow.isDestroyed()) return senderWindow;
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  return null;
+}
+
+ipcMain.handle('settings:exportFile', async (event) => {
+  const s = loadSettings();
+  if (s.google) s.google.clientSecret = '';
+  const options = {
+    title: '備份設定',
+    message: '備份會包含 OAuth Client ID 與 ICS 來源網址（可能含私密網址），不含 Client Secret 或存取權杖；請勿分享。',
+    defaultPath: `desktop-calendar-settings-${new Date().toISOString().slice(0, 10)}.json`,
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  };
+  const parent = dialogParentWindow(event);
+  const r = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    fs.writeFileSync(r.filePath, JSON.stringify(s, null, 2), 'utf8');
+    return { ok: true, path: r.filePath };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('settings:importFile', async (event, payload) => {
+  const opts = isPlainObject(payload) ? payload : {};
+  let filePath = typeof opts.path === 'string' ? opts.path : '';
+  if (!filePath) {
+    const options = {
+      title: '讀取備份',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    };
+    const parent = dialogParentWindow(event);
+    const r = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+    if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false, canceled: true };
+    filePath = r.filePaths[0];
+  }
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const check = validateSettingsBackup(data);
+    if (!check.ok) {
+      return { ok: false, error: check.errors.join('；'), errors: check.errors, warnings: check.warnings };
+    }
+    const incoming = { ...data };
+    delete incoming.schemaVersion;
+    if (incoming.google && typeof incoming.google === 'object') delete incoming.google.clientSecret;
+    const current = loadSettings();
+    const next = mergeDeep(current, incoming);
+    const summary = diffSettings(current, next);
+    if (!opts.apply) {
+      return { ok: true, dryRun: true, path: filePath, summary, warnings: check.warnings };
+    }
+    const saved = saveSettings(incoming);
+    if (saved.google) saved.google.clientSecret = '';
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setOpacity(saved.alwaysOnTop || saved.appearance.neverTransparent ? 1 : saved.appearance.opacity);
+      mainWindow.setAlwaysOnTop(Boolean(saved.alwaysOnTop), 'floating');
+      mainWindow.setResizable(!saved.appearance.locked);
+      mainWindow.setMovable(!saved.appearance.locked);
+    }
+    broadcastPin(Boolean(saved.alwaysOnTop));
+    registerHotkey(saved.hotkey.toggle);
+    if (tray) { tray.destroy(); tray = null; }
+    createTray();
+    return { ok: true, settings: saved, summary, warnings: check.warnings };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('auth:status', () => {
+  const allAccounts = readAccounts();
+  const seen = new Set();
+  const accounts = allAccounts.filter((a) => {
+    const key = String(a.accountId || '').trim() || normalizeEmail(a.email) || String(a.id || '');
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const s = loadSettings();
+  const activeAccounts = accounts.filter((a) => a.enabled !== false);
+  return {
+    connected: activeAccounts.length > 0,
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      accountId: a.accountId || '',
+      email: a.email || '',
+      name: a.name || '',
+      enabled: a.enabled !== false
+    })),
+    clientId: resolveGoogleClientId(s),
+    hasClientId: Boolean(resolveGoogleClientId(s)),
+    hasSecret: Boolean(resolveGoogleClientSecret(s)),
+    sourceType: ['google', 'ics', 'local'].includes(s.sourceType) ? s.sourceType : 'google',
+    icsUrl: s.icsUrl || '',
+    icsPath: s.icsPath || '',
+    icsSources: normalizeIcsSources(s),
+    icsConfigured: normalizeIcsSources(s).some((src) => src.enabled !== false),
+    localDir: String((s.local || {}).dir || '').trim(),
+    localConfigured: Boolean(String((s.local || {}).dir || '').trim() && fs.existsSync(path.join(String((s.local || {}).dir || '').trim(), 'local.ics')))
+  };
+});
+
+ipcMain.handle('auth:setClientId', (_e, payload = {}) => {
+  const clientId = String(payload.clientId || '').trim();
+  if (clientId && !isGoogleOAuthClientId(clientId)) {
+    return { ok: false, error: 'Client ID 格式不正確，應為 xxx.apps.googleusercontent.com' };
+  }
+  const s = loadSettings();
+  const nextGoogle = { ...(s.google || {}), clientId };
+  if (payload.clientSecret !== undefined) {
+    const clientSecret = String(payload.clientSecret || '').trim();
+    if (clientSecret) nextGoogle.clientSecret = clientSecret;
+    else delete nextGoogle.clientSecret;
+  }
+  saveSettings({ google: nextGoogle });
+  return { ok: true, hasClientId: Boolean(clientId), hasSecret: Boolean(nextGoogle.clientSecret) };
+});
+
+ipcMain.handle('auth:connect', async () => {
+  await connectGoogle();
+  await fetchCalendars();
+  return { ok: true, accounts: readAccounts().map((a) => ({ id: a.id, email: a.email || '', name: a.name || '' })) };
+});
+
+ipcMain.handle('auth:disconnect', (_e, payload = {}) => {
+  const id = payload && payload.accountId;
+  if (id) {
+    const list = readAccounts();
+    const target = list.find((a) => a.id === id);
+    if (!target) return { ok: false, error: '找不到指定帳號' };
+    const key = String(target.accountId || '').trim() || normalizeEmail(target.email);
+    const next = key
+      ? list.filter((a) => (String(a.accountId || '').trim() || normalizeEmail(a.email)) !== key)
+      : list.filter((a) => a.id !== id);
+    writeAccounts(next);
+  } else {
+    writeAccounts([]);
+    try { fs.unlinkSync(tokenPath()); } catch { /* ignore */ }
+  }
+  calendarCache = [];
+  return { ok: true };
+});
+
+ipcMain.handle('auth:setAccountEnabled', (_e, payload = {}) => {
+  const id = String(payload.accountId || '');
+  if (!id) return { ok: false, error: '缺少帳號識別' };
+  const list = readAccounts();
+  const hit = list.find((a) => a.id === id);
+  if (!hit) return { ok: false, error: '找不到指定帳號' };
+  const enabled = payload.enabled !== false;
+  const key = String(hit.accountId || '').trim() || normalizeEmail(hit.email);
+  list.forEach((a) => {
+    if (a.id === id || (key && (String(a.accountId || '').trim() || normalizeEmail(a.email)) === key)) {
+      a.enabled = enabled;
+    }
+  });
+  writeAccounts(list);
+  calendarCache = [];
+  return { ok: true, enabled };
+});
+
+ipcMain.handle('gcal:calendars', () => fetchCalendars());
+
+ipcMain.handle('gcal:selectCalendars', (_e, keys) => {
+  const list = Array.isArray(keys) ? keys : [];
+  saveSettings({ google: { selectedCalendars: list } });
+  /* 立即同步記憶體快取，避免取消全部勾選後仍以舊 selected 狀態渲染 */
+  calendarCache.forEach((c) => {
+    c.selected = list.includes(c.key || c.id);
+  });
+  return { ok: true };
+});
+
+ipcMain.handle('gcal:events', async (_e, payload = {}) => {
+  const { timeMin, timeMax, calendarIds, maxPages } = payload;
+  if (!calendarCache.length) await fetchCalendars();
+
+  /* 空陣列代表使用者主動取消全部勾選，不可 fallback 成全顯示 */
+  const wanted = Array.isArray(calendarIds)
+    ? calendarIds.map((k) => calendarByKey(k)).filter(Boolean)
+    : calendarCache.filter((c) => c.selected !== false);
+
+  const batches = await Promise.all(wanted.map(async (cal) => {
+    const items = await listEventsPaged(cal.id, timeMin, timeMax, maxPages || 10, cal.accountId);
+    return items
+      .filter((it) => it.status !== 'cancelled')
+      .map((it) => normalizeEvent(it, cal.id, cal.color, cal.accountId));
+  }));
+
+  return batches.flat();
+});
+
+/* 事件寫入：前端傳複合 key（accountId::calendarId）或舊式 calendarId */
+function resolveTarget(calendarId, accountId) {
+  if (accountId) return { accountId, calId: String(calendarId).split('::').pop() };
+  const hit = calendarByKey(calendarId);
+  if (hit) return { accountId: hit.accountId, calId: hit.id };
+  const parts = String(calendarId || '').split('::');
+  if (parts.length === 2) return { accountId: parts[0], calId: parts[1] };
+  return { accountId: undefined, calId: calendarId || 'primary' };
+}
+
+ipcMain.handle('gcal:event:get', async (_e, { calendarId, eventId, accountId }) => {
+  const t = resolveTarget(calendarId, accountId);
+  const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}`, {}, t.accountId);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+});
+
+ipcMain.handle('gcal:event:create', async (_e, { calendarId, event, accountId }) => {
+  const t = resolveTarget(calendarId, accountId);
+  const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events`, {
+    method: 'POST',
+    body: JSON.stringify(event)
+  }, t.accountId);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+});
+
+ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, accountId }) => {
+  const t = resolveTarget(calendarId, accountId);
+  const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  }, t.accountId);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+});
+
+ipcMain.handle('calendar:pick-ics', async () => {
+  const r = await dialog.showOpenDialog(mainWindow, {
+    title: '選擇本機 .ics 行事曆',
+    properties: ['openFile'],
+    filters: [{ name: 'iCalendar', extensions: ['ics'] }]
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
+  return { ok: true, path: r.filePaths[0] };
+});
+
+ipcMain.handle('calendar:save-ics', (_e, payload = {}) => {
+  const current = loadSettings();
+  const explicit = Array.isArray(payload.sources);
+  const sources = normalizeIcsSources(
+    explicit ? { ...current, icsSources: payload.sources } : current,
+    !explicit
+  );
+  const first = sources[0] || {};
+  saveSettings({
+    sourceType: 'ics',
+    icsSources: sources,
+    icsUrl: first.sourceType === 'url' ? first.url : '',
+    icsPath: first.sourceType === 'file' ? first.path : ''
+  });
+  return { ok: true, sources };
+});
+
+
+/* ==================================================================
+ * 本地 .ics：直接讀寫資料夾下的 local.ics（RFC 5545）
+ * ================================================================== */
+function localIcsDir() {
+  return String((loadSettings().local || {}).dir || '').trim();
+}
+function localIcsPath() {
+  const dir = localIcsDir();
+  return dir ? path.join(dir, 'local.ics') : '';
+}
+function icsEscape(value) {
+  return String(value == null ? '' : value)
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+function icsFold(line) {
+  const text = String(line);
+  const out = [];
+  let rest = text;
+  while (rest.length > 73) {
+    out.push(rest.slice(0, 73));
+    rest = ' ' + rest.slice(73);
+  }
+  out.push(rest);
+  return out.join('\r\n');
+}
+function icsStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+}
+function localDateLine(name, value, allDay) {
+  if (allDay) {
+    const ymd = String(value).replace(/-/g, '').slice(0, 8);
+    return `${name};VALUE=DATE:${ymd}`;
+  }
+  const d = value instanceof Date ? value : new Date(value);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${name}:${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+function buildLocalIcs(events) {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//onCallendar by AirimaniaTW//Local ICS//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH'
+  ];
+  for (const ev of events || []) {
+    lines.push('BEGIN:VEVENT');
+    const uid = String(ev.uid || ev.id || '').replace(/^ics:/, '');
+    lines.push(`UID:${icsEscape(uid)}`);
+    lines.push(`DTSTAMP:${icsStamp()}`);
+    lines.push(localDateLine('DTSTART', ev.start, ev.allDay));
+    lines.push(localDateLine('DTEND', ev.end, ev.allDay));
+    lines.push(`SUMMARY:${icsEscape(ev.summary || '')}`);
+    if (ev.description) lines.push(`DESCRIPTION:${icsEscape(ev.description)}`);
+    if (ev.location) lines.push(`LOCATION:${icsEscape(ev.location)}`);
+    lines.push('END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  return lines.map(icsFold).join('\r\n') + '\r\n';
+}
+async function readLocalIcs() {
+  const file = localIcsPath();
+  if (!file) return { ok: true, configured: false, file: '', events: [] };
+  try {
+    const text = await fs.promises.readFile(file, 'utf8');
+    return { ok: true, configured: true, file, ...parseIcsCalendar(text) };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, configured: false, file, events: [] };
+    throw err;
+  }
+}
+function localEventToClient(ev) {
+  return {
+    id: ev.id,
+    calendarId: 'local',
+    accountId: 'local',
+    key: 'local',
+    title: ev.title || '(無標題)',
+    description: ev.description || '',
+    location: ev.location || '',
+    allDay: Boolean(ev.allDay),
+    start: ev.start,
+    end: ev.end,
+    color: '#4caf50',
+    status: 'confirmed',
+    sourceType: 'local',
+    recurringEventId: null,
+    recurrence: null,
+    reminders: null,
+    htmlLink: ''
+  };
+}
+
+ipcMain.handle('calendar:pick-local-dir', async () => {
+  const r = await dialog.showOpenDialog(mainWindow, {
+    title: '選擇本地 .ics 資料夾',
+    properties: ['openDirectory']
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
+  const dir = r.filePaths[0];
+  const file = path.join(dir, 'local.ics');
+  try {
+    await fs.promises.access(file);
+  } catch {
+    await fs.promises.writeFile(file, buildLocalIcs([]), 'utf8');
+  }
+  saveSettings({ local: { dir } });
+  return { ok: true, dir, file };
+});
+
+ipcMain.handle('calendar:local:list', async () => {
+  const res = await readLocalIcs();
+  return {
+    ok: true,
+    configured: Boolean(res.configured),
+    dir: localIcsDir(),
+    events: (res.events || []).map(localEventToClient)
+  };
+});
+
+ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
+  const file = localIcsPath();
+  if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
+  const body = payload.body || {};
+  const startObj = body.start || {};
+  const endObj = body.end || {};
+  const allDay = Boolean(startObj.date);
+  const start = allDay ? startObj.date : startObj.dateTime;
+  const end = allDay ? endObj.date : endObj.dateTime;
+  if (!start || !end) return { ok: false, error: '缺少開始或結束時間' };
+  const current = await readLocalIcs();
+  const events = current.events || [];
+  const uid = payload.eventId
+    ? String(payload.eventId).replace(/^local:/, '').replace(/^ics:/, '')
+    : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`;
+  const next = {
+    uid,
+    summary: String(body.summary || ''),
+    description: String(body.description || ''),
+    location: String(body.location || ''),
+    allDay,
+    start,
+    end
+  };
+  const idx = events.findIndex((ev) => ev.id === `ics:${uid}`);
+  if (idx >= 0) events[idx] = next;
+  else events.push(next);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, buildLocalIcs(events), 'utf8');
+  return { ok: true, eventId: `local:${uid}` };
+});
+
+ipcMain.handle('calendar:local:delete', async (_e, payload = {}) => {
+  const file = localIcsPath();
+  if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
+  const uid = String(payload.eventId || '').replace(/^local:/, '').replace(/^ics:/, '');
+  const current = await readLocalIcs();
+  const events = (current.events || []).filter((ev) => ev.id !== `ics:${uid}`);
+  await fs.promises.writeFile(file, buildLocalIcs(events), 'utf8');
+  return { ok: true };
+});
+
+ipcMain.handle('calendar:local:backup', async () => {
+  const file = localIcsPath();
+  if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
+  try {
+    await fs.promises.access(file);
+  } catch {
+    return { ok: false, error: 'local.ics 尚未建立' };
+  }
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+  let target = path.join(path.dirname(file), `local_${stamp}.ics`);
+  if (fs.existsSync(target)) {
+    target = path.join(
+      path.dirname(file),
+      `local_${stamp}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.ics`
+    );
+  }
+  await fs.promises.copyFile(file, target);
+  return { ok: true, path: target };
+});
+
+ipcMain.handle('calendar:sync-ics', async (_e, payload = {}) => {
+  const s = loadSettings();
+  const sources = (Array.isArray(payload.sources) ? payload.sources : normalizeIcsSources(s))
+    .filter((src) => src.enabled !== false);
+  if (!sources.length) {
+    return { ok: true, events: [], errors: [], total: 0, succeeded: 0, failed: 0 };
+  }
+
+  const out = [];
+  const errors = [];
+  const labels = [];
+  for (const src of sources) {
+    try {
+      const { events, calendarName } = await fetchIcsSource(src);
+      const label = String(src.label || calendarName || '').trim();
+      labels.push({ id: String(src.id || ''), calendarName: String(calendarName || '').trim() });
+      for (const ev of events) {
+        out.push({
+          ...ev,
+          icsSourceId: src.id,
+          icsGroup: src.group || '預設',
+          icsLabel: label,
+          color: String(src.color || '').trim() || colorForIcsSource()
+        });
+      }
+    } catch (err) {
+      errors.push({
+        sourceId: String(src.id || ''),
+        label: String(src.label || '').trim(),
+        message: String(err && err.message ? err.message : err)
+      });
+    }
+  }
+  return {
+    ok: errors.length === 0 || out.length > 0,
+    events: out,
+    errors,
+    labels,
+    total: sources.length,
+    succeeded: sources.length - errors.length,
+    failed: errors.length
+  };
+});
+
+ipcMain.handle('gcal:event:delete', async (_e, { calendarId, eventId, accountId }) => {
+  const t = resolveTarget(calendarId, accountId);
+  await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE'
+  }, t.accountId);
+  return { ok: true };
+});
+
+/* 剪貼簿 */
+ipcMain.handle('clipboard:read', () => {
+  const text = clipboard.readText() || '';
+  const image = clipboard.readImage();
+  return {
+    text,
+    hasImage: !image.isEmpty(),
+    imageDataUrl: image.isEmpty() ? null : image.toDataURL()
+  };
+});
+
+/* 系統 OCR（Windows.Media.Ocr）：不裝任何套件，繁中／英文由系統語言包提供 */
+let ocrScriptPath = null;
+function ensureOcrScript() {
+  const fs = require('fs');
+  const os = require('os');
+  if (ocrScriptPath && fs.existsSync(ocrScriptPath)) return ocrScriptPath;
+  const p = path.join(os.tmpdir(), 'oncallendar-win-ocr.ps1');
+  const lines = [
+    'param([string]$Path)',
+    '$ErrorActionPreference = "Stop"',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+    '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+    'function Await($op, $type) {',
+    '  $m = $asTaskGeneric.MakeGenericMethod($type)',
+    '  $t = $m.Invoke($null, @($op))',
+    '  $t.Wait(-1) | Out-Null',
+    '  $t.Result',
+    '}',
+    '[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null',
+    '[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null',
+    '[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null',
+    '[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime] | Out-Null',
+    '$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])',
+    '$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])',
+    '$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])',
+    '$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])',
+    '$engine = $null',
+    'foreach ($tag in @("zh-Hant-TW","zh-Hant","zh-Hans-CN","en-US")) {',
+    '  try {',
+    '    $lang = New-Object Windows.Globalization.Language $tag',
+    '    $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)',
+    '    if ($e) { $engine = $e; break }',
+    '  } catch {}',
+    '}',
+    'if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }',
+    'if (-not $engine) { Write-Output "NO_ENGINE"; exit 2 }',
+    '$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])',
+    'Write-Output $result.Text'
+  ];
+  fs.writeFileSync(p, lines.join('\r\n'), 'utf8');
+  ocrScriptPath = p;
+  return p;
+}
+
+ipcMain.handle('clipboard:ocr', async (_e, dataUrl) => {
+  const fs = require('fs');
+  const os = require('os');
+  const { execFile } = require('child_process');
+  let png = null;
+  try {
+    const base64 = String(dataUrl).replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    png = path.join(os.tmpdir(), 'oncallendar-ocr-' + Date.now() + '.png');
+    fs.writeFileSync(png, Buffer.from(base64, 'base64'));
+    const raw = await new Promise((resolve, reject) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ensureOcrScript(), '-Path', png],
+        { maxBuffer: 8 * 1024 * 1024, timeout: 30000, windowsHide: true },
+        (err, stdout) => { if (err) reject(err); else resolve(String(stdout || '')); }
+      );
+    });
+    const text = raw.trim();
+    if (!text || text === 'NO_ENGINE') return { ok: false, reason: 'NO_OCR', text: '' };
+    return { ok: true, text };
+  } catch (err) {
+    return { ok: false, reason: 'OCR_FAILED', text: '', message: String(err.message || err) };
+  } finally {
+    if (png) { try { fs.unlinkSync(png); } catch { /* ignore */ } }
+  }
+});
+
+/* 視窗控制 */
+ipcMain.handle('win:minimize', () => { if (mainWindow) mainWindow.minimize(); });
+ipcMain.handle('win:hide', () => {
+  pointerInside = false;
+  if (mainWindow) mainWindow.hide();
+});
+ipcMain.handle('win:close', () => { app.quit(); });
+ipcMain.handle('win:setOpacity', (_e, v) => {
+  saveSettings({ appearance: { opacity: v } });
+  /* 透明度設定只影響 idle；釘選、模態、邊緣喚醒期間仍由狀態機維持不透明 */
+  applyWindowState('opacity-change');
+  return v;
+});
+ipcMain.handle('win:reveal', (_e, on, mods, explicit) => {
+  if (modalDepth > 0) return windowState;
+  const s = loadSettings();
+  const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
+  /* 「永不触发」模式不允许任何 hover / 修饰键路径把窗口上浮。 */
+  if (revealMode === 'none') {
+    clearTimeout(edgeRestoreTimer);
+    edgeRestoreTimer = null;
+    edgeActive = false;
+    hoverReveal = false;
+    pointerInEdge = false;
+    applyWindowState('reveal-disabled');
+    /* 不在鼠标事件里直接降层，交给 pointer-leave 做一次确认后的收敛 */
+    if (!on) scheduleNoneSettle('reveal-disabled');
+    return windowState;
+  }
+  if (on) {
+    /* 修饰键统一由主进程判定；Ctrl 与 Alt 同时勾选时为 AND 条件 */
+    const required = s.appearance.revealMods || {};
+    const held = mods && typeof mods === 'object' ? mods : {};
+    if ((required.ctrl && !held.ctrl) || (required.alt && !held.alt)) return windowState;
+  }
+  if (!on) {
+    /* 点击明确关闭时，立即退出边缘唤醒，不再等待 280ms 的移出延迟 */
+    if (explicit) {
+      clearTimeout(edgeRestoreTimer);
+      edgeRestoreTimer = null;
+      edgeActive = false;
+      tempRaised = false;
+      clearTimeout(tempRaiseTimer);
+    }
+    /* hover 模式下，若游標仍在視窗內，忽略誤判的 leave，維持不透明 */
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const b = mainWindow.getBounds();
+      const c = screen.getCursorScreenPoint();
+      const inside = c.x >= b.x && c.x <= b.x + b.width
+        && c.y >= b.y && c.y <= b.y + b.height;
+      if (inside) {
+        hoverReveal = true;
+        applyWindowState('reveal-off-inside');
+        return windowState;
+      }
+    }
+    hoverReveal = false;
+    if (tempRaised && !s.alwaysOnTop && modalDepth === 0) {
+      tempRaised = false;
+      clearTimeout(tempRaiseTimer);
+    }
+    /* 若正處於 edge 臨時置頂，先延遲再退回，避免離開邊緣的瞬間就打斷 */
+    if (edgeActive) {
+      clearTimeout(edgeRestoreTimer);
+      edgeRestoreTimer = setTimeout(restoreAfterEdge, 280);
+      return windowState;
+    }
+    clearTimeout(edgeRestoreTimer);
+    applyWindowState('reveal-off');
+    return windowState;
+  }
+  if (explicit) {
+    clearTimeout(edgeRestoreTimer);
+    edgeRestoreTimer = null;
+    edgeActive = false;
+  }
+  hoverReveal = true;
+  applyWindowState('reveal-on');
+  return windowState;
+});
+ipcMain.on('win:pointer-leave', () => scheduleNoneSettle('pointer-leave'));
+ipcMain.handle('win:modal-arm', () => {
+  clearNoneSettle();
+  clearModalSettle();
+  modalTransitionUntil = Date.now() + 450;
+  return true;
+});
+/* 放大到桌面尺寸 / 還原 */
+ipcMain.handle('win:setDesktopSize', (_e, flag) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const disp = screen.getDisplayMatching(mainWindow.getBounds());
+  const wa = disp.workArea || disp.bounds;
+  const s = loadSettings();
+  if (flag) {
+    /* 記住進入佔滿前的非填滿尺寸與位置，取消時按螢幕還原 */
+    const cur = mainWindow.getBounds();
+    saveSettings({
+      window: {
+        desktopSize: true,
+        prevBounds: cur,
+        prevDisplayKey: displayKey(disp),
+        screenBounds: rememberScreenBounds(s, disp, cur),
+        bounds: { x: wa.x, y: wa.y, width: wa.width, height: wa.height }
+      }
+    });
+    mainWindow.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
+  } else {
+    const key = displayKey(disp);
+    const saved = s.window && s.window.screenBounds ? s.window.screenBounds[key] : null;
+    const legacy = s.window && s.window.prevBounds;
+    const legacyKey = s.window && s.window.prevDisplayKey;
+    const fallback = !saved && legacy && (!legacyKey || legacyKey === key) ? legacy : null;
+    const restored = normalizeBoundsForDisplay(saved || fallback, disp);
+    saveSettings({ window: { desktopSize: false, bounds: restored, displayId: String(disp.id) } });
+    mainWindow.setBounds(restored);
+  }
+  return mainWindow.getBounds();
+});
+ipcMain.handle('win:modal', (_e, on) => {
+  modalDepth = Math.max(0, modalDepth + (on ? 1 : -1));
+  let lowerAfter = false;
+  if (on && modalDepth === 1) {
+    edgeBeforeModal = edgeActive;
+    clearNoneSettle();
+    clearModalSettle();
+    modalTransitionUntil = Date.now() + 450;
+    const s = loadSettings();
+    /* 记录进场前是否为未钉选 + none；退场仍以当前设置为准 */
+    raisedForModal = !s.alwaysOnTop
+      && normalizeRevealMode(s.appearance && s.appearance.revealMode) === 'none';
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      try {
+        mainWindow.moveTop();
+        mainWindow.focus();
+      } catch { /* ignore */ }
+    }
+  }
+  if (!on && modalDepth === 0) {
+    clearTimeout(edgeRestoreTimer);
+    const s = loadSettings();
+    const a = s.appearance || {};
+    const revealMode = normalizeRevealMode(a.revealMode);
+    /* 关闭后的短宽限内不降层，避免跨视窗点击的 blur/pointer-leave 抢先下沉 */
+    if (Date.now() < modalTransitionUntil) {
+      clearModalSettle();
+      const wait = Math.max(0, modalTransitionUntil - Date.now()) + 20;
+      modalSettleTimer = setTimeout(() => {
+        modalSettleTimer = null;
+        if (modalDepth === 0) settleNoneModeAfterModal();
+      }, wait);
+      edgeBeforeModal = false;
+      applyWindowState('modal-close-grace');
+      return modalDepth > 0;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const b = mainWindow.getBounds();
+      const c = screen.getCursorScreenPoint();
+      const inside = c.x >= b.x && c.x <= b.x + b.width
+        && c.y >= b.y && c.y <= b.y + b.height;
+      const rawSize = Number(a.edgeTriggerSize) || 0;
+      const size = rawSize > 0 ? Math.max(4, Math.min(24, rawSize)) : 0;
+      const zones = edgeZonesOf(a);
+      const disp = screen.getDisplayMatching(b);
+      const wa = disp && (disp.workArea || disp.bounds);
+      const inEdge = Boolean(size > 0 && zones.length && wa
+        && edgeHitZones(c, b, wa, size, zones).length > 0);
+      pointerInside = inside;
+      pointerInEdge = inEdge;
+      if (inside && mainWindow.isFocused()) {
+        if (edgeBeforeModal) edgeActive = true;
+        else hoverReveal = true;
+      } else {
+        edgeActive = false;
+        edgeTriggered = false;
+        edgeHoverAt = 0;
+        hoverReveal = false;
+        tempRaised = false;
+        clearTimeout(tempRaiseTimer);
+        lowerAfter = !s.alwaysOnTop;
+      }
+      /* none 模式未钉选：关完即下沉，不要求滑鼠先移出视窗 */
+      if (raisedForModal && !s.alwaysOnTop && revealMode === 'none') lowerAfter = true;
+    }
+    edgeBeforeModal = false;
+    raisedForModal = false;
+  }
+  applyWindowState(on ? 'modal-open' : 'modal-close');
+  if (lowerAfter) lowerMainWindow();
+  if (on) reassertPinnedTopmost();
+  return modalDepth > 0;
+});
+ipcMain.handle('win:setLocked', (_e, locked) => {
+  saveSettings({ appearance: { locked } });
+  if (mainWindow) {
+    mainWindow.setResizable(!locked);
+    mainWindow.setMovable(!locked);
+  }
+  return locked;
+});
+ipcMain.handle('win:setBounds', (_e, { x, y, width, height }) => {
+  if (!mainWindow) return null;
+  const cur = mainWindow.getBounds();
+  const next = {
+    x: Number.isFinite(x) ? Math.round(x) : cur.x,
+    y: Number.isFinite(y) ? Math.round(y) : cur.y,
+    width: Math.max(480, Math.round(width || cur.width)),
+    height: Math.max(320, Math.round(height || cur.height))
+  };
+  mainWindow.setBounds(next);
+  return next;
+});
+ipcMain.handle('win:getBounds', () => (mainWindow ? mainWindow.getBounds() : null));
+ipcMain.handle('win:alwaysOnTop', (_e, flag) => setAlwaysOnTop(flag));
+/* 渲染端同步目前 Ctrl/Alt 状态，供主进程边缘轮询使用 */
+ipcMain.on('win:modifiers', (_e, mods) => {
+  modifierState = {
+    ctrl: Boolean(mods && mods.ctrl),
+    alt: Boolean(mods && mods.alt)
+  };
+});
+ipcMain.handle('win:displays', () => screen.getAllDisplays().map((d) => ({
+  id: String(d.id),
+  label: d.label || `螢幕 ${d.id}`,
+  bounds: d.bounds,
+  workArea: d.workArea,
+  primary: d.id === screen.getPrimaryDisplay().id
+})));
+ipcMain.handle('win:moveToDisplay', (_e, displayId) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const target = screen.getAllDisplays().find((x) => String(x.id) === String(displayId))
+    || screen.getPrimaryDisplay();
+  const currentBounds = mainWindow.getBounds();
+  const currentDisplay = screen.getDisplayMatching(currentBounds);
+  const s = loadSettings();
+  const patch = { window: { displayId: String(target.id) } };
+
+  if (!s.window.desktopSize && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
+    patch.window.screenBounds = rememberScreenBounds(s, currentDisplay, currentBounds);
+  }
+
+  let nextBounds;
+  if (s.window.desktopSize) {
+    const wa = target.workArea || target.bounds;
+    nextBounds = { x: wa.x, y: wa.y, width: wa.width, height: wa.height };
+  } else {
+    const saved = s.window.screenBounds ? s.window.screenBounds[displayKey(target)] : null;
+    nextBounds = normalizeBoundsForDisplay(saved, target);
+  }
+
+  mainWindow.setBounds(nextBounds);
+  patch.window.bounds = nextBounds;
+  saveSettings(patch);
+  return mainWindow.getBounds();
+});
+
+ipcMain.handle('shell:open', (_e, url) => {
+  if (typeof url !== 'string') return { ok: false };
+  /* 允許 https/http 與 Windows 設定頁（ms-settings:），避免「點了沒反應」 */
+  if (/^(https?:\/\/|ms-settings:|ms-windows-store:)/i.test(url)) {
+    shell.openExternal(url).catch(() => {});
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
+/* 環境偵測：Windows 內建 OCR 語言包 + PowerToys 是否安裝（本程式不依賴 PowerToys） */
+ipcMain.handle('system:ocrStatus', async () => {
+  const { execFile } = require('child_process');
+  const ps = [
+    '$ProgressPreference = "SilentlyContinue"',
+    'Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction SilentlyContinue',
+    'try {',
+    '  [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null',
+    '  $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages',
+    '  $langs | ForEach-Object { "LANG:" + $_.LanguageTag }',
+    '} catch { Write-Output "NO_OCR" }',
+    '$cands = @(',
+    '  "C:\\Program Files\\PowerToys\\PowerToys.exe",',
+    '  "C:\\Program Files (x86)\\PowerToys\\PowerToys.exe",',
+    '  "C:\\Program Files (x86)\\[3rdParty]\\System\\Powertoys\\PowerToys.exe",',
+    '  "C:\\Program Files\\[3rdParty]\\System\\Powertoys\\PowerToys.exe",',
+    '  (Join-Path $env:LOCALAPPDATA "PowerToys\\PowerToys.exe"),',
+    '  (Join-Path $env:LOCALAPPDATA "Microsoft\\PowerToys\\PowerToys.exe")',
+    ')',
+    '$pt = $cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1',
+    'if (-not $pt) {',
+    '  try { $p = (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PowerToys.exe" -ErrorAction Stop)."(default)"; if ($p -and (Test-Path -LiteralPath $p)) { $pt = $p } } catch {}',
+    '}',
+    'if (-not $pt) {',
+    '  try {',
+    '    $ws = New-Object -ComObject WScript.Shell',
+    '    $lnks = Get-ChildItem (Join-Path $env:ProgramData "Microsoft\\Windows\\Start Menu\\Programs") -Recurse -Filter "*PowerToys*.lnk" -ErrorAction Stop',
+    '    foreach ($l in $lnks) { $tp = $ws.CreateShortcut($l.FullName).TargetPath; if ($tp -and (Test-Path -LiteralPath $tp)) { $pt = $tp; break } }',
+    '  } catch {}',
+    '}',
+    'if (-not $pt) {',
+    '  try { $p = (Get-ItemProperty "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PowerToys.exe" -ErrorAction Stop)."(default)"; if ($p -and (Test-Path $p)) { $pt = $p } } catch {}',
+    '}',
+    'if (-not $pt) {',
+    '  try { $q = Get-Process -Name "PowerToys" -ErrorAction Stop | Select-Object -First 1; if ($q -and $q.Path) { $pt = $q.Path } } catch {}',
+    '}',
+    'if ($pt) { Write-Output ("PT:" + $pt) }',
+    'try {',
+    '  $k = Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PowerToys*" -ErrorAction Stop',
+    '  if ($k.DisplayVersion) { Write-Output ("PTVER:" + $k.DisplayVersion) }',
+    '} catch {}',
+    'if (-not $k) {',
+    '  try {',
+    '    $k = Get-ItemProperty "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PowerToys*" -ErrorAction Stop',
+    '    if ($k.DisplayVersion) { Write-Output ("PTVER:" + $k.DisplayVersion) }',
+    '  } catch {}',
+    '}'
+  ].join('\r\n');
+  try {
+    const raw = await new Promise((resolve, reject) => {
+      execFile('powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+        { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024 },
+        (err, stdout) => { if (err) reject(err); else resolve(String(stdout || '')); });
+    });
+    const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const languages = lines.filter((x) => x.startsWith('LANG:')).map((x) => x.slice(5));
+    const ptPath = (lines.find((x) => x.startsWith('PT:')) || '').slice(3) || '';
+    const ptVer = (lines.find((x) => x.startsWith('PTVER:')) || '').slice(6) || '';
+    return {
+      ok: languages.length > 0,
+      languages,
+      engine: 'WinRT OcrEngine',
+      powerToys: { installed: Boolean(ptPath), path: ptPath, version: ptVer }
+    };
+  } catch (err) {
+    return { ok: false, languages: [], message: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('tray:setBehavior', (_e, payload) => {
+  const patch = { tray: {} };
+  if (payload && typeof payload.enabled === 'boolean') patch.tray.enabled = payload.enabled;
+  if (payload && payload.trigger) patch.tray.trigger = payload.trigger;
+  if (payload && payload.action) patch.tray.action = payload.action;
+  if (payload && payload.behaviors && typeof payload.behaviors === 'object') {
+    patch.tray.behaviors = payload.behaviors;
+  }
+  const next = saveSettings(patch);
+  if (tray) { tray.destroy(); tray = null; }
+  createTray();
+  return next.tray;
+});
+
+/* 多組熱鍵：key 直接對應托盤動作名 */
+ipcMain.handle('hotkey:setAll', (_e, map) => {
+  globalShortcut.unregisterAll();
+  const failed = [];
+  Object.keys(map || {}).forEach((key) => {
+    const acc = map[key];
+    if (!acc) return;
+    try {
+      const ok = globalShortcut.register(acc, () => runTrayAction(key));
+      if (!ok) failed.push(acc);
+    } catch {
+      failed.push(acc);
+    }
+  });
+  return { ok: failed.length === 0, failed };
+});
+
+ipcMain.handle('hotkey:set', (_e, accelerator) => {
+  return registerHotkey(accelerator);
+});
+
+ipcMain.on('bubble:open-main', (_e, payload) => {
+  showMainWindow(true);
+  hideBubble();
+  const view = payload && payload.view;
+  if (view && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('open-view', view);
+  }
+});
+
+/* 氣泡窗「新增行程」：開啟主視窗並直接進新增表單 */
+ipcMain.on('bubble:new-event', () => {
+  showMainWindow(true);
+  hideBubble();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('open-new-event');
+});
+
+/* 氣泡窗依內容回報高度：貼合事件數量，並維持底邊貼齊托盤圖示 */
+/* 氣泡窗「從剪貼簿匯入」：開啟主視窗並直接進匯入表單 */
+ipcMain.on('bubble:import', () => {
+  showMainWindow(true);
+  hideBubble();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('open-import');
+});
+
+ipcMain.on('bubble:resize', (_e, height) => {
+  if (!bubbleWindow || bubbleWindow.isDestroyed()) return;
+  const h = Math.max(96, Math.min(640, Math.round(Number(height) || 0)));
+  if (!h) return;
+  const b = bubbleWindow.getBounds();
+  if (Math.abs(b.height - h) < 2) return;
+
+  let x = b.x;
+  let y = b.y;
+  try {
+    if (tray && !tray.isDestroyed()) {
+      const a = tray.getBounds();
+      if (a && a.width) {
+        x = Math.round(a.x + a.width / 2 - b.width / 2);
+        y = Math.round(a.y - h + 2);
+      }
+    }
+  } catch { /* ignore */ }
+
+  const wa = screen.getDisplayMatching({ x, y, width: b.width, height: h }).workArea;
+  x = Math.max(wa.x + 6, Math.min(x, wa.x + wa.width - b.width - 6));
+  y = Math.max(wa.y + 6, Math.min(y, wa.y + wa.height - h - 6));
+  bubbleWindow.setBounds({ x, y, width: b.width, height: h });
+});
+
+ipcMain.on('bubble:open-settings', () => {
+  showMainWindow(true);
+  hideBubble();
+  if (mainWindow) mainWindow.webContents.send('open-settings');
+});
+
+/* 氣泡 → 主視窗編輯事件 */
+ipcMain.on('bubble:edit', (_e, payload) => {
+  showMainWindow(true);
+  hideBubble();
+  if (mainWindow) mainWindow.webContents.send('open-editor', payload);
+});
+ipcMain.on('bubble:hide', () => hideBubble('renderer-hide'));
+ipcMain.on('bubble:keep', () => {
+  bubbleOpen = true;
+  bubbleHovering = true;
+  cancelHideBubble();
+});
+
+/* ==================================================================
+ * 生命週期
+ * ================================================================== */
+/* 單實例鎖：重複點擊圖示時只把既有視窗叫出來，不再開第二個行程 */
+/* 受管控環境可能因權限被拒（Error code 5）而拿不到鎖，此時照常啟動，不可直接退出 */
+let singleInstance = true;
+try {
+  if (!app.requestSingleInstanceLock()) singleInstance = false;
+} catch {
+  singleInstance = true;
+}
+if (!singleInstance) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showMainWindow(true));
+}
+
+app.whenReady().then(() => {
+  if (!singleInstance) return;
+  const s = loadSettings();
+  nativeTheme.themeSource = (s.appearance && s.appearance.theme === 'light') ? 'light' : 'dark';
+  setMainLocale(s.appearance && s.appearance.locale);
+  createMainWindow();
+  screen.on('display-metrics-changed', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+    const b = mainWindow.getBounds();
+    const next = clampBoundsToWorkArea(b, screen.getDisplayMatching(b).workArea);
+    if (next.x !== b.x || next.y !== b.y || next.width !== b.width || next.height !== b.height) {
+      mainWindow.setBounds(next);
+      saveSettings({ window: { bounds: next, displayId: String(screen.getDisplayMatching(next).id) } });
+    }
+  });
+  createTray();
+  initializeMainWindowRuntime('startup');
+  /* ready-to-show 正常会立即显示；若渲染进程延迟或窗口未映射，1.5 秒后兜底显示 */
+  setTimeout(() => {
+    if (!mainWindowShown && mainWindow && !mainWindow.isDestroyed()) showMainWindowInactive();
+  }, 1500);
+  registerHotkey(s.hotkey.toggle);
+  /* 其他托盤動作熱鍵（可留空） */
+  ['raiseOnce', 'pin', 'newEvent', 'importClipboard', 'bubble', 'search'].forEach((key) => {
+    const acc = s.hotkey[key];
+    if (!acc) return;
+    try { globalShortcut.register(acc, () => runTrayAction(key)); } catch { /* ignore */ }
+  });
+});
+
+app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  clearInterval(edgePollTimer);
+  clearTimeout(edgeRestoreTimer);
+  if (tray) { tray.destroy(); tray = null; }
+});

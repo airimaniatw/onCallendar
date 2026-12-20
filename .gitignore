@@ -1,0 +1,58 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+dist-new/
+build/
+out/
+release/
+
+# 本机测试与暂存目录
+.eb-cache/
+.electron-cache/
+.tmp-userdata/
+.tmp-oauth-*/
+.tmp/
+temp/
+tmp/
+*.log
+*.ics
+*.ics.bak
+*.ics.tmp
+.tmp-oauth-run/
+.tmp-oauth-test-*/
+
+# 环境变量与本机配置
+.env
+.env.*
+!.env.example
+config.local.json
+settings.local.json
+
+# 本机凭证、Token 与账号缓存
+credentials/
+secrets/
+tokens/
+google-token.json
+google-accounts.json
+*.token
+*.secrets.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 系统与编辑器杂项
+.DS_Store
+Thumbs.db
+
+# 上架前清理与本地基线
+BASELINE.md
+*.bak
+*.7z
+*.zip
+*.tmp
+.idea/
+.vscode/
+npm-debug.log*

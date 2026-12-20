@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>onCallendar by AirimaniaTW</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header id="titlebar">
+      <div class="tb-drag-strip" aria-hidden="true"></div>
+      <div class="tb-left">
+        <button class="icon-btn" id="btn-today" data-icon="undo" data-tip="回到今天"></button>
+        <button class="icon-btn" id="btn-prev" data-icon="chevron-left" data-tip="上一頁"></button>
+        <button class="icon-btn" id="btn-next" data-icon="chevron-right" data-tip="下一頁"></button>
+        <button class="title-btn" id="month-label">—</button>
+      </div>
+
+      <div class="tb-right">
+        <div class="search-wrap" id="search-wrap">
+          <span class="search-icon" data-icon="search"></span>
+          <input id="search" type="text" placeholder="搜尋行程…" autocomplete="off" spellcheck="false" />
+          <button class="icon-btn tiny" id="search-clear" data-icon="x" data-tip="清除" hidden></button>
+        </div>
+        <button class="icon-btn" id="btn-add" data-icon="plus" data-tip="新增行程"></button>
+        <button class="icon-btn" id="btn-clip" data-icon="clipboard" data-tip="從剪貼簿匯入（Ctrl+V）"></button>
+        <button class="icon-btn" id="btn-refresh" data-icon="refresh" data-tip="重新整理（向 Google 拉取最新行程）"></button>
+        <span class="tb-sep"></span>
+        <button class="icon-btn" id="btn-mode" data-icon="calendar" data-tip="切換月／週檢視"></button>
+        <button class="icon-btn" id="btn-weektop" data-icon="rowtop" data-tip="將本週放在首行"></button>
+        <button class="icon-btn" id="btn-time" data-icon="clock" data-tip="顯示／隱藏起始時間"></button>
+        <button class="icon-btn" id="btn-settings" data-icon="settings" data-tip="設定"></button>
+        <span class="tb-sep"></span>
+        <button class="icon-btn" id="btn-pin" data-icon="pin" data-tip="釘選置頂"></button>
+        <button class="icon-btn danger" id="btn-close" data-icon="close" data-tip="關閉"></button>
+      </div>
+    </header>
+
+    <div id="weekday-row"></div>
+
+    <div id="grid-wrap">
+      <main id="grid"></main>
+
+      <section id="search-panel" hidden>
+        <div class="panel-head">
+          <span id="search-title">搜尋結果</span>
+          <button class="pill-btn small" id="search-range-btn">
+            <span id="search-range-label">本月</span>
+            <span class="chev" data-icon="chevron-down"></span>
+          </button>
+        </div>
+        <div id="search-results"></div>
+      </section>
+
+      <div id="range-menu" hidden></div>
+      <div id="popover-root"></div>
+    </div>
+
+    <footer id="statusbar">
+      <span id="status-text">就緒</span>
+      <span id="sync-hint"></span>
+    </footer>
+
+    <div id="edge-cue" aria-hidden="true"></div>
+
+    <div class="rz rz-n" data-dir="n"></div>
+    <div class="rz rz-s" data-dir="s"></div>
+    <div class="rz rz-w" data-dir="w"></div>
+    <div class="rz rz-e" data-dir="e"></div>
+    <div class="rz rz-nw" data-dir="nw"></div>
+    <div class="rz rz-ne" data-dir="ne"></div>
+    <div class="rz rz-sw" data-dir="sw"></div>
+    <div class="rz rz-se" data-dir="se"></div>
+  </div>
+
+  <div id="modal-root"></div>
+
+  <script src="renderer/icons.js"></script>
+  <script src="renderer/locales/zh-TW.js"></script>
+  <script src="renderer/locales/en.js"></script>
+  <script src="renderer/i18n.js"></script>
+  <script src="renderer/date-utils.js"></script>
+  <script src="renderer/parser.js"></script>
+  <script src="renderer/api.js"></script>
+  <script src="renderer/pickers.js"></script>
+  <script src="renderer/views.js"></script>
+  <script src="renderer/editor.js"></script>
+  <script src="renderer/settings.js"></script>
+  <script src="renderer/app.js"></script>
+</body>
+</html>
