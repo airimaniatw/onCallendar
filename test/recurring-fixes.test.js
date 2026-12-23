@@ -18,7 +18,7 @@ function matchBrace(source, brace) {
       if (depth === 0) return i;
     }
   }
-  throw new Error('花括号边界不完整');
+  throw new Error('花括號邊界不完整');
 }
 
 function extractFunction(source, name) {
@@ -33,7 +33,7 @@ function extractFunction(source, name) {
 
 function extractArrow(source, marker) {
   const markerAt = source.indexOf(marker);
-  assert.ok(markerAt >= 0, `找不到标记 ${marker}`);
+  assert.ok(markerAt >= 0, `找不到標記 ${marker}`);
   const start = source.indexOf('async (', markerAt);
   const arrow = source.indexOf('=>', start);
   const brace = source.indexOf('{', arrow);
@@ -56,17 +56,49 @@ function loadAppHelpers(names, exportName) {
       parseRRule: (line) => {
         const body = String(line).replace(/^RRULE:/i, '');
         const bag = Object.fromEntries(body.split(';').map((part) => part.split('=')));
+        const freqRaw = String(bag.FREQ || '').toUpperCase();
+        const byDay = bag.BYDAY ? bag.BYDAY.split(',') : [];
+        const nthMatch = byDay.length === 1 ? /^(-?\d+)([A-Z]{2})$/.exec(byDay[0]) : null;
         return {
-          freq: (bag.FREQ || '').toLowerCase(),
-          customFreq: bag.FREQ || 'WEEKLY',
+          freq: freqRaw === 'MONTHLY' && nthMatch
+            ? (Number(nthMatch[1]) === -1 ? 'monthlylast' : 'monthlynth')
+            : freqRaw.toLowerCase(),
+          customFreq: freqRaw || 'WEEKLY',
           interval: Number(bag.INTERVAL) || 1,
-          byDay: bag.BYDAY ? bag.BYDAY.split(',') : [],
+          byDay,
+          nth: nthMatch && Number(nthMatch[1]) > 0 ? Number(nthMatch[1]) : 1,
+          weekday: nthMatch ? nthMatch[2] : (byDay[0] || 'MO'),
           byMonthDay: Number(bag.BYMONTHDAY) || 0,
           byMonth: Number(bag.BYMONTH) || 0,
           endType: bag.COUNT ? 'count' : (bag.UNTIL ? 'until' : 'never'),
           count: Number(bag.COUNT) || 10,
           until: bag.UNTIL || ''
         };
+      },
+      buildRRule: (opts) => {
+        const parts = [];
+        const freq = String(opts.freq || '').toUpperCase();
+        if (freq === 'WEEKLY') {
+          parts.push('FREQ=WEEKLY');
+          if (opts.byDay && opts.byDay.length) parts.push(`BYDAY=${opts.byDay.join(',')}`);
+        } else if (freq === 'MONTHLYNTH') {
+          parts.push('FREQ=MONTHLY', `BYDAY=${Number(opts.nth) || 1}${opts.weekday || 'MO'}`);
+        } else if (freq === 'MONTHLYLAST') {
+          parts.push('FREQ=MONTHLY', `BYDAY=-1${opts.weekday || 'MO'}`);
+        } else if (freq === 'MONTHLY') {
+          parts.push('FREQ=MONTHLY');
+          if (opts.byMonthDay) parts.push(`BYMONTHDAY=${opts.byMonthDay}`);
+        } else if (freq === 'YEARLY') {
+          parts.push('FREQ=YEARLY');
+          if (opts.byMonth) parts.push(`BYMONTH=${opts.byMonth}`);
+          if (opts.byMonthDay) parts.push(`BYMONTHDAY=${opts.byMonthDay}`);
+        } else {
+          parts.push(`FREQ=${freq}`);
+        }
+        if (Number(opts.interval) > 1) parts.push(`INTERVAL=${opts.interval}`);
+        if (opts.endType === 'count') parts.push(`COUNT=${opts.count}`);
+        else if (opts.endType === 'until') parts.push(`UNTIL=${String(opts.until).replace(/-/g, '')}`);
+        return `RRULE:${parts.join(';')}`;
       }
     }
   };
@@ -75,14 +107,14 @@ function loadAppHelpers(names, exportName) {
   return context.fn;
 }
 
-test('首笔 future 判定能区分母事件起点与后续实例', () => {
+test('首筆 future 判定能區分母事件起點與後續實例', () => {
   const fn = loadAppHelpers(['isFirstOccurrence'], 'isFirstOccurrence');
   assert.equal(fn({ masterStart: '2026-12-01T09:00:00', start: '2026-12-01T09:00:00' }, '2026-12-01T09:00:00'), true);
   assert.equal(fn({ masterStart: '2026-12-01T09:00:00', start: '2026-12-08T09:00:00' }, '2026-12-08T09:00:00'), false);
   assert.equal(fn({ originalStartTime: { dateTime: '2026-12-08T09:00:00' }, start: '2026-12-08T11:00:00' }, '2026-12-08T11:00:00', '2026-12-01T09:00:00'), false);
 });
 
-test('Google future 拆分在非发生日拒绝拆分', () => {
+test('Google future 拆分在非發生日拒絕拆分', () => {
   const fn = loadAppHelpers(
     ['localExtraDate', 'splitLocalRuleExtras', 'localNthWeekday', 'localRuleDates', 'googleCutYmd', 'googleSeriesExceptions', 'googleSplitExceptions', 'googleFutureSplit'],
     'googleFutureSplit'
@@ -95,7 +127,7 @@ test('Google future 拆分在非发生日拒绝拆分', () => {
   assert.equal(split, null);
 });
 
-test('Google 例外只路由拆分点之后的实例', () => {
+test('Google 例外只路由拆分點之後的實例', () => {
   const seriesFn = loadAppHelpers(['googleSeriesExceptions'], 'googleSeriesExceptions');
   const splitFn = loadAppHelpers(['googleCutYmd', 'googleSplitExceptions'], 'googleSplitExceptions');
   const exceptions = splitFn(seriesFn([
@@ -107,11 +139,11 @@ test('Google 例外只路由拆分点之后的实例', () => {
   assert.equal(exceptions.after[0].id, 'exception-one');
 });
 
-test('本地快照保留原始 ICS 时间与状态字段', () => {
+test('本地快照保留原始 ICS 時間與狀態欄位', () => {
   const fn = loadAppHelpers(['localEventSnapshot'], 'localEventSnapshot');
   const snap = fn({
     uid: 'local-series',
-    title: '标题',
+    title: '標題',
     allDay: true,
     start: '2026-12-10',
     end: '2026-12-11',
@@ -127,7 +159,7 @@ test('本地快照保留原始 ICS 时间与状态字段', () => {
   assert.equal(snap.extraProps[0], 'X-KEEP:1');
 });
 
-test('本地保存仅在时间或状态实际变化时清除 raw', async () => {
+test('本地保存僅在時間或狀態實際變化時清除 raw', async () => {
   const callback = extractArrow(mainSource, "ipcMain.handle('calendar:local:save', ");
   let captured = null;
   const context = {
@@ -136,7 +168,7 @@ test('本地保存仅在时间或状态实际变化时清除 raw', async () => {
       events: [{
         id: 'ics:existing',
         uid: 'existing',
-        summary: '旧标题',
+        summary: '舊標題',
         allDay: true,
         start: '2026-12-10',
         end: '2026-12-11',
@@ -163,20 +195,20 @@ test('本地保存仅在时间或状态实际变化时清除 raw', async () => {
   vm.runInContext(`this.fn = ${callback};`, context);
   await context.fn(null, {
     eventId: 'ics:existing',
-    body: { summary: '同标题', start: { date: '2026-12-10' }, end: { date: '2026-12-11' }, status: 'confirmed' }
+    body: { summary: '同標題', start: { date: '2026-12-10' }, end: { date: '2026-12-11' }, status: 'confirmed' }
   });
   assert.equal(captured[0].dtstartRaw, 'DTSTART;VALUE=DATE:20261210');
   assert.equal(captured[0].statusRaw, 'STATUS:CONFIRMED');
   await context.fn(null, {
     eventId: 'ics:existing',
-    body: { summary: '改时间', start: { date: '2026-12-12' }, end: { date: '2026-12-13' }, status: 'tentative' }
+    body: { summary: '改時間', start: { date: '2026-12-12' }, end: { date: '2026-12-13' }, status: 'tentative' }
   });
   assert.equal(captured[0].dtstartRaw, '');
   assert.equal(captured[0].dtendRaw, '');
   assert.equal(captured[0].statusRaw, '');
 });
 
-test('旧刷新响应不覆盖较新事件与同步状态', async () => {
+test('舊刷新回應不覆蓋較新事件與同步狀態', async () => {
   const callback = extractFunction(appSource, 'refreshEvents');
   const store = { connected: true, events: [{ title: 'new' }], icsErrors: [], sourceType: 'google', route: 'google' };
   const state = { status: { key: 'ready', args: [] }, statusVersion: 0, loadSeq: 0 };
@@ -218,7 +250,7 @@ test('旧刷新响应不覆盖较新事件与同步状态', async () => {
   assert.equal(statuses[statuses.length - 1], 'statusSynced');
 });
 
-test('Google 拆分切点采用编辑后的起讫与全天语义', () => {
+test('Google 拆分切點採用編輯後的起訖與全天語意', () => {
   const fn = loadAppHelpers(['googleSplitOccurrence'], 'googleSplitOccurrence');
   const timed = fn(
     { start: '2026-12-01T09:00:00', end: '2026-12-01T10:00:00', allDay: false },
@@ -235,14 +267,14 @@ test('Google 拆分切点采用编辑后的起讫与全天语义', () => {
   assert.equal(allDay.allDay, true);
 });
 
-test('Google 例外快照保留完整可还原字段', () => {
+test('Google 例外快照保留完整可還原欄位', () => {
   const fn = loadAppHelpers(['googleExceptionPatch'], 'googleExceptionPatch');
   const snap = fn({
     id: 'exception-one',
     etag: 'etag-one',
-    summary: '例外标题',
-    description: '例外说明',
-    location: '例外地点',
+    summary: '例外標題',
+    description: '例外說明',
+    location: '例外地點',
     start: { dateTime: '2026-12-12T10:00:00' },
     end: { dateTime: '2026-12-12T11:00:00' },
     recurrenceId: '2026-12-12T10:00:00.000Z',
@@ -250,7 +282,7 @@ test('Google 例外快照保留完整可还原字段', () => {
     recurrence: ['RRULE:FREQ=DAILY'],
     recurringEventId: 'master-one'
   });
-  assert.equal(snap.summary, '例外标题');
+  assert.equal(snap.summary, '例外標題');
   assert.equal(snap.start.dateTime, '2026-12-12T10:00:00');
   assert.equal(snap.end.dateTime, '2026-12-12T11:00:00');
   assert.equal(snap.recurrenceId, '2026-12-12T10:00:00.000Z');
@@ -260,7 +292,7 @@ test('Google 例外快照保留完整可还原字段', () => {
   assert.equal(snap.recurringEventId, undefined);
 });
 
-test('本地例外事件保留同 UID 系列关联', () => {
+test('本地例外事件保留同 UID 系列關聯', () => {
   const callback = extractFunction(mainSource, 'localEventToClient');
   const context = {
     customCalendarColor: () => '#111111',
@@ -293,4 +325,49 @@ test('本地例外事件保留同 UID 系列关联', () => {
   assert.equal(exception.recurringEventId, 'series-one');
   assert.equal(exception.recurrenceId, '2026-12-10T09:00:00.000Z');
   assert.ok(exception.id.startsWith('ics:series-one::'));
+});
+test('本地 future 拆分用原始實例日校準 COUNT，跨日改期不中止', () => {
+  const fn = loadAppHelpers(
+    ['localSeriesCut', 'localRuleForStart', 'withLocalRule', 'splitLocalRuleExtras', 'countLocalExtraDates', 'localNthWeekday', 'localRuleDates', 'truncateLocalSeries'],
+    'truncateLocalSeries'
+  );
+  const split = fn({
+    start: '2026-12-29T09:00:00',
+    masterStart: '2026-11-30T09:00:00',
+    allDay: false,
+    recurrenceId: '2026-12-30T09:00:00.000Z',
+    recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
+  }, '2026-12-29T09:00:00');
+  assert.equal(split.oldRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=1');
+  assert.equal(split.newRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=29;COUNT=9');
+});
+
+test('本地 future 拆分支持每月最後星期三跨日改期', () => {
+  const fn = loadAppHelpers(
+    ['localSeriesCut', 'localRuleForStart', 'withLocalRule', 'splitLocalRuleExtras', 'countLocalExtraDates', 'localNthWeekday', 'localRuleDates', 'truncateLocalSeries'],
+    'truncateLocalSeries'
+  );
+  const split = fn({
+    start: '2026-12-29T09:00:00',
+    masterStart: '2026-11-25T09:00:00',
+    allDay: false,
+    recurrenceId: '2026-12-30T09:00:00.000Z',
+    recurrence: ['RRULE:FREQ=MONTHLY;BYDAY=-1WE;COUNT=6']
+  }, '2026-12-29T09:00:00');
+  assert.equal(split.oldRecurrence[0], 'RRULE:FREQ=MONTHLY;BYDAY=-1WE;COUNT=1');
+  assert.equal(split.newRecurrence[0], 'RRULE:FREQ=MONTHLY;BYDAY=-1TU;COUNT=5');
+});
+
+test('本地 future 拆分在切點無法反算時給出明確中止提示', () => {
+  const fn = loadAppHelpers(
+    ['localSeriesCut', 'localRuleForStart', 'withLocalRule', 'splitLocalRuleExtras', 'countLocalExtraDates', 'localNthWeekday', 'localRuleDates', 'truncateLocalSeries'],
+    'truncateLocalSeries'
+  );
+  assert.throws(() => fn({
+    start: '2026-12-29T09:00:00',
+    masterStart: '2026-11-30T09:00:00',
+    allDay: false,
+    recurrenceId: '2026-12-29T09:00:00',
+    recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
+  }, '2026-12-29T09:00:00'), /COUNT 無法精準對齊/);
 });

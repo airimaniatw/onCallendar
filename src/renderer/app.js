@@ -85,7 +85,7 @@
 
   function pushUndo(action) {
     if (!action) return;
-    /* 每次操作都保留快照，同一事件连续编辑也能逐步回退。 */
+    /* 每次操作都保留快照，同一事件連續編輯也能逐步回退。 */
     state.undoStack.push(action);
     if (UNDO_MAX_ENTRIES > 0 && state.undoStack.length > UNDO_MAX_ENTRIES) {
       state.undoStack.splice(0, state.undoStack.length - UNDO_MAX_ENTRIES);
@@ -119,7 +119,7 @@
     };
   }
 
-  /* 依操作范围选择写入目标：单次操作写实例，整个系列才写主事件。 */
+  /* 依操作範圍選擇寫入目標：單次操作寫實例，整個系列才寫主事件。 */
   function resolveMutationEventId(ev, scope, targetId, seriesScope) {
     if (!ev) return targetId || '';
     if (ev.sourceType === 'local') {
@@ -352,7 +352,14 @@
     const maxCount = rule.endType === 'count' ? Math.max(1, Number(rule.count) || 1) : Infinity;
     const out = [];
     let cursor = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-    const hardStop = new Date(base.getTime() + 366 * 10 * 86400000);
+    const spanDays = unit === 'YEARLY'
+      ? (limit + 1) * 366 * step
+      : (unit === 'MONTHLY' || unit === 'MONTHLYNTH' || unit === 'MONTHLYLAST')
+        ? (limit + 1) * 31 * step
+        : (unit === 'WEEKLY' || unit === 'WEEKDAYS')
+          ? (limit + 1) * 7 * step
+          : (limit + 1) * step;
+    const hardStop = new Date(base.getTime() + Math.max(366 * 10, spanDays) * 86400000);
     while (cursor <= hardStop && out.length < limit && out.length < maxCount) {
       if (until && cursor > until) break;
       const dayDiff = DU.daysBetween(base, cursor);
@@ -398,11 +405,39 @@
     return DU.startOfDay(cut).getTime() <= DU.startOfDay(base).getTime();
   }
 
+  /* 跨日改期時，future 切點必須用原始實例日；body.start 是編輯後的新開始日。 */
+  function localSeriesCut(ev, editedStart) {
+    const recurrenceId = ev && ev.recurrenceId ? String(ev.recurrenceId) : '';
+    const originalStart = ev && ev.originalStartTime
+      ? String(ev.originalStartTime.dateTime || ev.originalStartTime.date || '')
+      : '';
+    const value = recurrenceId || originalStart || String(editedStart || (ev && ev.start) || '');
+    const date = DU.toDate(value, Boolean(ev && ev.allDay));
+    if (!date) return value;
+    if (ev && ev.allDay) return DU.ymd(date);
+    const pad2 = (n) => String(n).padStart(2, '0');
+    return `${DU.ymd(date)}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  }
+
+  /* 新序列以編輯後的起日為錨點，避免 DTSTART 與 BYMONTHDAY/BYDAY 不一致。 */
+  function localRuleForStart(rule, startDate) {
+    if (!rule || !startDate) return rule;
+    const freq = String(rule.freq || '').toLowerCase();
+    if (freq === 'monthly' && Number(rule.byMonthDay)) {
+      return { ...rule, byMonthDay: startDate.getDate() };
+    }
+    if (freq === 'monthlynth' || freq === 'monthlylast') {
+      const keys = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+      return { ...rule, weekday: keys[startDate.getDay()] };
+    }
+    return rule;
+  }
+
   function truncateLocalSeries(ev, occurrenceStart) {
     const rule = P.parseRRule(ev.recurrence);
     if (!rule || rule.freq === 'none') throw new Error('此行程沒有可拆分的重複規則');
     const base = DU.toDate(ev.masterStart || ev.start, ev.allDay);
-    const cut = DU.toDate(occurrenceStart, ev.allDay);
+    const cut = DU.toDate(localSeriesCut(ev, occurrenceStart), ev.allDay);
     if (!base || !cut) throw new Error('缺少可拆分的開始時間');
     if (DU.startOfDay(cut).getTime() <= DU.startOfDay(base).getTime()) {
       throw new Error('第一筆無法拆分為此及後續');
@@ -410,31 +445,31 @@
     const cutYmd = DU.ymd(cut);
     const cutoff = DU.ymd(DU.addDays(DU.startOfDay(cut), -1));
     const extras = splitLocalRuleExtras(ev.recurrence, cutYmd, ev.allDay);
+    const editedStart = DU.toDate(occurrenceStart, ev.allDay) || cut;
     let oldRule;
     let newRule;
     if (rule.endType === 'count') {
-      const dates = localRuleDates(rule, base, ev.allDay, 1000);
+      const total = Math.max(1, Number(rule.count) || 1);
+      const dates = localRuleDates(rule, base, ev.allDay, Math.max(1000, total + 1));
       const index = dates.indexOf(cutYmd);
-      if (index <= 0 || index >= dates.length) throw new Error('COUNT 無法精準對齊，已中止拆分');
-      const total = Number(rule.count) || dates.length;
-      if (total > dates.length) throw new Error('COUNT 無法精準對齊，已中止拆分');
+      if (index <= 0 || index >= total) throw new Error('COUNT 無法精準對齊，已中止拆分；請改為「僅此行程」或先手動拆成兩個獨立行程');
       const excludedBefore = countLocalExtraDates(extras.oldExtras, ev.allDay, 'EXDATE');
       const excludedAfter = countLocalExtraDates(extras.newExtras, ev.allDay, 'EXDATE');
       const visibleBefore = index - excludedBefore;
       const visibleAfter = total - index - excludedAfter;
-      if (visibleBefore < 1 || visibleAfter < 1) throw new Error('COUNT 無法精準對齊，已中止拆分');
+      if (visibleBefore < 1 || visibleAfter < 1) throw new Error('COUNT 無法精準對齊，已中止拆分；請改為「僅此行程」或先手動拆成兩個獨立行程');
       /* EXDATE 會在展開後被剔除，RRULE 的 COUNT 仍用實例索引，
          上面的 visibleBefore/visibleAfter 用於確認兩段都還有可見實例。 */
       oldRule = P.buildRRule({ ...rule, endType: 'count', count: index, allDay: ev.allDay, floatingUntil: true });
-      newRule = P.buildRRule({ ...rule, endType: 'count', count: total - index, allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...localRuleForStart(rule, editedStart), endType: 'count', count: total - index, allDay: ev.allDay, floatingUntil: true });
     } else if (rule.endType === 'until') {
       if (!rule.until) throw new Error('缺少 UNTIL，已中止拆分');
       if (rule.until < cutoff) throw new Error('原序列已早於拆分點結束');
       oldRule = P.buildRRule({ ...rule, endType: 'until', until: cutoff, allDay: ev.allDay, floatingUntil: true });
-      newRule = P.buildRRule({ ...rule, endType: 'until', until: rule.until, allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...localRuleForStart(rule, editedStart), endType: 'until', until: rule.until, allDay: ev.allDay, floatingUntil: true });
     } else {
       oldRule = P.buildRRule({ ...rule, endType: 'until', until: cutoff, allDay: ev.allDay, floatingUntil: true });
-      newRule = P.buildRRule({ ...rule, endType: 'never', allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...localRuleForStart(rule, editedStart), endType: 'never', allDay: ev.allDay, floatingUntil: true });
     }
     if (!oldRule || !newRule) throw new Error('重複規則截斷失敗');
     return {
@@ -949,7 +984,7 @@
       const effectiveSaveScope = firstFuture ? 'all' : saveScope;
       /* 本地日曆：此及後續→截斷母序列，並以新 UID 建立後續序列。 */
       if (ev.sourceType === 'local' && ev.recurringEventId && saveScope === 'future' && !firstFuture) {
-        const cut = body && body.start ? String(body.start.date || body.start.dateTime || '') : String(ev.start || '');
+        const cut = localSeriesCut(ev, body && body.start ? String(body.start.date || body.start.dateTime || '') : String(ev.start || ''));
         const split = truncateLocalSeries(ev, cut);
         const newUid = newLocalUid();
         const nextBody = JSON.parse(JSON.stringify(body));
@@ -1223,6 +1258,7 @@
       pushUndo(action);
       setReceiptStatus('updatedReceipt', action, title);
     } catch (err) {
+      clearSyncHintForError();
       setStatus('saveFailed', String(err.message || err));
     }
   }
@@ -1246,11 +1282,12 @@
         : (ev.recurrence ? [String(ev.recurrence)] : []);
       const title = String(ev.title || T.untitledEvent || '');
       if (ev.sourceType === 'local' && ev.recurringEventId && deleteScope === 'future' && !firstFuture) {
-        const split = truncateLocalSeries(ev, ev.start);
+        const cut = localSeriesCut(ev, ev.start);
+        const split = truncateLocalSeries(ev, cut);
         assertApiOk(await window.api.local.split({
           masterUid: uid,
           masterRecurrence: split.oldRecurrence,
-          cut: ev.start
+          cut
         }), T.deleteFailed ? T.deleteFailed('') : '');
         API.clearRangeCache();
         await refreshEvents();
@@ -1385,6 +1422,7 @@
       pushUndo(action);
       setReceiptStatus('deletedReceipt', action, title);
     } catch (err) {
+      clearSyncHintForError();
       setStatus('deleteFailed', String(err.message || err));
     }
   }
@@ -1480,6 +1518,7 @@
       pushUndo(action);
       setReceiptStatus('moveReceipt', action, title, targetKey);
     } catch (err) {
+      clearSyncHintForError();
       setStatus('saveFailed', String(err.message || err));
     }
   }
@@ -1713,7 +1752,7 @@
   }
 
   function bindUI() {
-    /* 将 Ctrl/Alt 状态同步给主进程，边缘轮询据此判断修饰键条件 */
+    /* 將 Ctrl/Alt 狀態同步給主進程，邊緣輪詢據此判斷修飾鍵條件 */
     let lastMods = { ctrl: null, alt: null };
     const reportModifiers = (e) => {
       const ctrl = Boolean(e.ctrlKey);
@@ -1866,7 +1905,7 @@
       clearTimeout(hoverLeaveTimer);
       const a = (state.settings && state.settings.appearance) || {};
       hoverLeaveTimer = setTimeout(() => {
-        /* none 模式不在这里直接降层，交给主进程按游标位置统一收敛，避免抖动。 */
+        /* none 模式不在這裡直接降層，交給主進程按游標位置統一收斂，避免抖動。 */
         if (a.revealMode === 'hover') {
           window.api.win.reveal(false);
           return;
@@ -1919,7 +1958,7 @@
       if (ev) handleEventClick(ev);
     });
 
-    /* 一般热键：只在日历窗口取得焦点时生效 */
+    /* 一般熱鍵：只在日曆視窗取得焦點時生效 */
     window.addEventListener('keydown', (e) => {
       /* 設定 modal 開啟時，方向鍵與快捷鍵完全交給設定頁處理 */
       if (isSettingsModalOpen()) return;
@@ -1967,7 +2006,7 @@
     }, true);
   }
 
-  /* 比对键盘事件与 Electron accelerator（例如 CommandOrControl+Alt+N） */
+  /* 比對鍵盤事件與 Electron accelerator（例如 CommandOrControl+Alt+N） */
   function matchesAccel(e, accel) {
     if (!accel || typeof accel !== 'string') return false;
     const parts = accel.split('+').map((x) => x.trim()).filter(Boolean);
