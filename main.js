@@ -3129,7 +3129,6 @@ function ensureOcrScript() {
 }
 
 function logOcrDiagnostics() {
-  const { execFile } = require('child_process');
   const ps = [
     '$ErrorActionPreference = "SilentlyContinue"',
     'Write-Output ("PSVersion:" + $PSVersionTable.PSVersion.ToString())',
@@ -3153,7 +3152,6 @@ function logOcrDiagnostics() {
 ipcMain.handle('clipboard:ocr', async (_e, dataUrl) => {
   const fs = require('fs');
   const os = require('os');
-  const { execFile } = require('child_process');
   let png = null;
   try {
     const base64 = String(dataUrl).replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
@@ -3461,7 +3459,6 @@ ipcMain.handle('shell:open', (_e, url) => {
 
 /* 環境偵測：Windows 內建 OCR 語言包 + PowerToys 是否安裝（本程式不依賴 PowerToys） */
 ipcMain.handle('system:ocrStatus', async () => {
-  const { execFile } = require('child_process');
   const ps = [
     '$ProgressPreference = "SilentlyContinue"',
     'Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction SilentlyContinue',
@@ -3639,7 +3636,7 @@ ipcMain.on('bubble:keep', () => {
 /* 受管控環境可能因權限被拒（Error code 5）而拿不到鎖，此時照常啟動，不可直接退出 */
 let singleInstance = true;
 try {
-  app.requestSingleInstanceLock(); /* ?????????? */
+  singleInstance = app.requestSingleInstanceLock() !== false; /* false: secondary instance; undefined: no lock available, continue */
 } catch {
   singleInstance = true;
 }
