@@ -2676,8 +2676,15 @@ async function readLocalIcs() {
   }
 }
 function localEventToClient(ev) {
+  const uid = ev.uid || String(ev.id || '').replace(/^ics:/, '');
+  const recurrenceId = ev.recurrenceId ? String(ev.recurrenceId) : null;
+  /* 本地 ICS 以 UID 作為系列鍵，例外事件與母事件共用 UID。
+     現有模型沒有獨立 instance id，這裡用 recurringEventId 標記系列關聯，
+     並在客戶端 id 加上 RECURRENCE-ID 以避免與母事件碰撞；
+     不新增持久化欄位，避免破壞既有 ICS 讀寫路徑。 */
+  const baseId = ev.id || `ics:${uid}`;
   return {
-    id: ev.id,
+    id: recurrenceId ? `${baseId}::${recurrenceId}` : baseId,
     calendarId: 'local',
     accountId: 'local',
     key: 'local',
@@ -2690,9 +2697,9 @@ function localEventToClient(ev) {
     color: customCalendarColor('local') || defaultCalendarColor(),
     status: ev.status || 'confirmed',
     sourceType: 'local',
-    uid: ev.uid || String(ev.id || '').replace(/^ics:/, ''),
-    recurringEventId: null,
-    recurrenceId: ev.recurrenceId || null,
+    uid,
+    recurringEventId: recurrenceId ? uid : null,
+    recurrenceId,
     recurrence: Array.isArray(ev.recurrence) ? ev.recurrence.slice() : (ev.recurrence ? [ev.recurrence] : null),
     reminders: ev.reminders && Array.isArray(ev.reminders.overrides)
       ? {

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const appSource = fs.readFileSync(path.join(root, 'src/renderer/app.js'), 'utf8');
 const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const apiSource = fs.readFileSync(path.join(root, 'src/renderer/api.js'), 'utf8');
 
 function matchBrace(source, brace) {
   let depth = 0;
@@ -21,8 +22,11 @@ function matchBrace(source, brace) {
 }
 
 function extractFunction(source, name) {
-  const start = source.indexOf(`function ${name}(`);
-  assert.ok(start >= 0, `找不到函数 ${name}`);
+  const marker = `function ${name}(`;
+  const fnAt = source.indexOf(marker);
+  assert.ok(fnAt >= 0, `找不到函数 ${name}`);
+  const asyncAt = source.lastIndexOf('async ', fnAt);
+  const start = asyncAt >= 0 && asyncAt + 6 === fnAt ? asyncAt : fnAt;
   const brace = source.indexOf('{', start);
   return source.slice(start, matchBrace(source, brace) + 1);
 }
@@ -170,4 +174,123 @@ test('本地保存仅在时间或状态实际变化时清除 raw', async () => {
   assert.equal(captured[0].dtstartRaw, '');
   assert.equal(captured[0].dtendRaw, '');
   assert.equal(captured[0].statusRaw, '');
+});
+
+test('旧刷新响应不覆盖较新事件与同步状态', async () => {
+  const callback = extractFunction(appSource, 'refreshEvents');
+  const store = { connected: true, events: [{ title: 'new' }], icsErrors: [], sourceType: 'google', route: 'google' };
+  const state = { status: { key: 'ready', args: [] }, statusVersion: 0, loadSeq: 0 };
+  const statuses = [];
+  let call = 0;
+  const context = {
+    state,
+    API: {
+      store,
+      loadEvents: async (days, isCurrent) => {
+        call += 1;
+        const mine = call;
+        await new Promise((resolve) => setTimeout(resolve, mine === 1 ? 30 : 5));
+        if (!isCurrent()) return null;
+        store.events = [{ title: mine === 1 ? 'old' : 'new' }];
+        return store.events;
+      }
+    },
+    visibleDays: () => ({ days: [new Date('2026-12-10')] }),
+    isFailureStatus: (entry) => String(entry.key || '') === 'statusSyncFailed',
+    setStatus: (key) => {
+      state.status = { key, args: [] };
+      state.statusVersion += 1;
+      statuses.push(key);
+    },
+    render: () => {},
+    setSyncHint: () => {},
+    setSyncHintText: () => {},
+    T: {},
+    noSourceStatusKey: () => 'statusNotConnected',
+    Date
+  };
+  vm.createContext(context);
+  vm.runInContext(`this.fn = ${callback};`, context);
+  const first = context.fn();
+  const second = context.fn();
+  await Promise.all([first, second]);
+  assert.equal(store.events[0].title, 'new');
+  assert.equal(statuses[statuses.length - 1], 'statusSynced');
+});
+
+test('Google 拆分切点采用编辑后的起讫与全天语义', () => {
+  const fn = loadAppHelpers(['googleSplitOccurrence'], 'googleSplitOccurrence');
+  const timed = fn(
+    { start: '2026-12-01T09:00:00', end: '2026-12-01T10:00:00', allDay: false },
+    { start: { dateTime: '2026-12-10T11:00:00' }, end: { dateTime: '2026-12-10T12:00:00' } }
+  );
+  assert.equal(timed.start, '2026-12-10T11:00:00');
+  assert.equal(timed.end, '2026-12-10T12:00:00');
+  assert.equal(timed.allDay, false);
+  const allDay = fn(
+    { start: '2026-12-01', end: '2026-12-02', allDay: true },
+    { start: { date: '2026-12-10' }, end: { date: '2026-12-11' } }
+  );
+  assert.equal(allDay.start, '2026-12-10');
+  assert.equal(allDay.allDay, true);
+});
+
+test('Google 例外快照保留完整可还原字段', () => {
+  const fn = loadAppHelpers(['googleExceptionPatch'], 'googleExceptionPatch');
+  const snap = fn({
+    id: 'exception-one',
+    etag: 'etag-one',
+    summary: '例外标题',
+    description: '例外说明',
+    location: '例外地点',
+    start: { dateTime: '2026-12-12T10:00:00' },
+    end: { dateTime: '2026-12-12T11:00:00' },
+    recurrenceId: '2026-12-12T10:00:00.000Z',
+    status: 'tentative',
+    recurrence: ['RRULE:FREQ=DAILY'],
+    recurringEventId: 'master-one'
+  });
+  assert.equal(snap.summary, '例外标题');
+  assert.equal(snap.start.dateTime, '2026-12-12T10:00:00');
+  assert.equal(snap.end.dateTime, '2026-12-12T11:00:00');
+  assert.equal(snap.recurrenceId, '2026-12-12T10:00:00.000Z');
+  assert.equal(snap.status, 'tentative');
+  assert.equal(snap.id, undefined);
+  assert.equal(snap.etag, undefined);
+  assert.equal(snap.recurringEventId, undefined);
+});
+
+test('本地例外事件保留同 UID 系列关联', () => {
+  const callback = extractFunction(mainSource, 'localEventToClient');
+  const context = {
+    customCalendarColor: () => '#111111',
+    defaultCalendarColor: () => '#222222',
+    untitledEventTitle: () => '未命名',
+    String,
+    Number,
+    Math,
+    Array
+  };
+  vm.createContext(context);
+  vm.runInContext(`this.fn = ${callback};`, context);
+  const master = context.fn({
+    id: 'ics:series-one',
+    uid: 'series-one',
+    title: '母事件',
+    start: '2026-12-01T09:00:00',
+    end: '2026-12-01T10:00:00'
+  });
+  assert.equal(master.id, 'ics:series-one');
+  assert.equal(master.recurringEventId, null);
+  const exception = context.fn({
+    id: 'ics:series-one',
+    uid: 'series-one',
+    title: '例外事件',
+    recurrenceId: '2026-12-10T09:00:00.000Z',
+    start: '2026-12-10T11:00:00',
+    end: '2026-12-10T12:00:00'
+  });
+  assert.equal(exception.recurringEventId, 'series-one');
+  assert.equal(exception.recurrenceId, '2026-12-10T09:00:00.000Z');
+  assert.ok(exception.id.startsWith('ics:series-one::'));
 });

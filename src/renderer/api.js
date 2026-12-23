@@ -13,34 +13,62 @@ window.CW.api = (function () {
     events: [],
     icsErrors: [],
     localDir: '',
+    localFile: '',
     localConfigured: false,
     lastSync: null,
     rangeCache: new Map()   // key -> events
   };
 
+  /* 來源路由：只有選定來源不可用時才降級到本地日曆；本地也不可用即視為無來源 */
+  function resolveRoute(s) {
+    if (s.sourceType === 'local') return s.localConfigured ? 'local' : 'none';
+    if (s.sourceType === 'ics') return s.icsConfigured ? 'ics' : 'none';
+    if (s.googleConnected) return 'google';
+    return s.localConfigured ? 'local' : 'none';
+  }
+
   async function refreshStatus() {
     const st = await window.api.auth.status();
-    store.sourceType = (st && st.sourceType) || 'google';
+    const nextSourceType = (st && st.sourceType) || 'google';
+    /* 來源切換後，舊的搜尋範圍快取屬於另一個來源，必須失效 */
+    if (store.sourceType !== nextSourceType) store.rangeCache.clear();
+    store.sourceType = nextSourceType;
     store.icsConfigured = Boolean(st && st.icsConfigured);
     store.localDir = (st && st.localDir) || '';
     store.localConfigured = Boolean(st && st.localConfigured);
-    store.connected = Boolean(st && (st.connected || store.icsConfigured || store.localConfigured));
+    store.googleConnected = Boolean(st && st.connected);
+    store.route = resolveRoute(store);
+    /* connected 保留原語意（是否有可用來源）；是否已登入 Google 另以 googleConnected 判斷 */
+    store.connected = store.route !== 'none';
     store.clientId = (st && st.clientId) || '';
     return st;
   }
 
   async function loadCalendars() {
-    if (store.sourceType === 'local') {
+    if (store.route === 'local') {
+      if (store.localConfigured) {
+        try {
+          const info = await window.api.local.list();
+          if (info) {
+            store.localDir = info.dir || store.localDir;
+            store.localFile = info.file || store.localFile;
+            store.localConfigured = Boolean(info.configured);
+          }
+        } catch { /* keep last known state */ }
+      }
       store.calendars = store.localConfigured
-        ? [{ id: 'local', key: 'local', name: '本地日曆', writable: true, selected: true }]
+        ? [{ id: 'local', key: 'local', name: '本地日曆', title: store.localFile, writable: true, selected: true, local: true }]
         : [];
       return store.calendars;
     }
-    if (store.sourceType === 'ics') {
+    if (store.route === 'ics') {
       store.calendars = [{ id: 'ics', key: 'ics', name: 'ICS 訂閱', writable: false, selected: true }];
       return store.calendars;
     }
-    if (!store.connected) return [];
+    if (store.route !== 'google') {
+      store.calendars = [];
+      return store.calendars;
+    }
     store.calendars = (await window.api.gcal.calendars()) || [];
     return store.calendars;
   }
@@ -57,8 +85,8 @@ window.CW.api = (function () {
       const key = ev.key || ev.calendarId;
       return store.calendars.some((c) => (c.key || c.id) === key && c.selected !== false);
     }
-    if (ev.sourceType === 'ics') return store.sourceType === 'ics';
-    if (ev.sourceType === 'local') return store.sourceType === 'local';
+    if (ev.sourceType === 'ics') return store.route === 'ics';
+    if (ev.sourceType === 'local') return store.route === 'local';
     return true;
   }
 
@@ -82,7 +110,7 @@ window.CW.api = (function () {
       for (let i = 0; i < dayCount; i++) {
         const key = DU.ymd(DU.addDays(start, i));
         if (!index.has(key)) index.set(key, []);
-        index.get(key).push(ev);
+        if (i === 0) index.get(key).push(ev);
       }
     }
     for (const arr of index.values()) {
@@ -96,14 +124,129 @@ window.CW.api = (function () {
     return index;
   }
 
-  async function fetchRange(timeMin, timeMax, maxPages) {
-    if (store.sourceType === 'local') {
-      const res = await window.api.local.list();
-      store.icsErrors = [];
-      return Array.isArray(res && res.events) ? res.events : [];
+  const MAX_LOCAL_INSTANCES = 500;
+
+  function localOccurrenceStarts(ev, from, to) {
+    const base = DU.toDate(ev.start, ev.allDay);
+    if (!base) return [];
+    const rule = window.CW.parser.parseRRule(ev.recurrence);
+    if (!rule || rule.freq === 'none') return [base];
+    const until = rule.until ? DU.parseYmd(rule.until) : null;
+    if (until) until.setHours(23, 59, 59, 999);
+    const limit = rule.endType === 'count' ? Math.max(1, Number(rule.count) || 1) : Infinity;
+    const step = Math.max(1, Number(rule.interval) || 1);
+    const byDay = Array.isArray(rule.byDay) ? rule.byDay : [];
+    /* EXDATE 逐日剔除；帶 Z 的日期先換算成本地日期再比對。 */
+    const exdates = new Set();
+    (Array.isArray(ev.recurrence) ? ev.recurrence : (ev.recurrence ? [ev.recurrence] : [])).forEach((line) => {
+      const m = /^EXDATE(?:;[^:]*)?:([^\r\n]+)/i.exec(String(line || '').trim());
+      if (!m) return;
+      m[1].split(',').forEach((token) => {
+        const dm = /^(\d{4})(\d{2})(\d{2})(?:T\d{6})?(Z?)$/.exec(token.trim());
+        if (!dm) return;
+        let y = Number(dm[1]);
+        let mo = Number(dm[2]);
+        let d = Number(dm[3]);
+        if (dm[4]) {
+          const utc = new Date(Date.UTC(y, mo - 1, d));
+          y = utc.getFullYear();
+          mo = utc.getMonth() + 1;
+          d = utc.getDate();
+        }
+        exdates.add(`${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+      });
+    });
+    const weekKeys = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    const out = [];
+    const cursor = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    const hardStop = new Date(base.getTime() + 366 * 10 * 86400000);
+    let emitted = 0;
+    while (cursor <= hardStop && out.length < MAX_LOCAL_INSTANCES) {
+      if (until && cursor > until) break;
+      if (cursor > to) break;
+      const dayDiff = DU.daysBetween(base, cursor);
+      let hit = false;
+      if (rule.freq === 'daily') {
+        hit = dayDiff % step === 0;
+      } else if (rule.freq === 'weekdays') {
+        const wd = cursor.getDay();
+        hit = wd >= 1 && wd <= 5 && Math.floor(dayDiff / 7) % step === 0;
+      } else if (rule.freq === 'weekly') {
+        const key = weekKeys[cursor.getDay()];
+        const inSet = byDay.length ? byDay.includes(key) : cursor.getDay() === base.getDay();
+        hit = inSet && Math.floor(dayDiff / 7) % step === 0;
+      } else if (rule.freq === 'monthly') {
+        const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + (cursor.getMonth() - base.getMonth());
+        hit = cursor.getDate() === base.getDate() && monthDiff % step === 0;
+      } else if (rule.freq === 'monthlyNth' || rule.freq === 'monthlyLast') {
+        const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + (cursor.getMonth() - base.getMonth());
+        const key = weekKeys[cursor.getDay()];
+        const dim = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
+        const nth = Math.ceil(cursor.getDate() / 7);
+        const want = rule.freq === 'monthlyLast' ? -1 : Math.min(5, Number(rule.nth) || 1);
+        hit = monthDiff % step === 0 && key === (rule.weekday || 'MO')
+          && (want === -1 ? cursor.getDate() + 7 > dim : nth === want);
+      } else if (rule.freq === 'yearly') {
+        const yearDiff = cursor.getFullYear() - base.getFullYear();
+        const mo = Number(rule.byMonth) || (base.getMonth() + 1);
+        const day = Number(rule.byMonthDay) || base.getDate();
+        hit = yearDiff % step === 0 && cursor.getMonth() + 1 === mo && cursor.getDate() === day;
+      }
+      if (hit) {
+        emitted += 1;
+        if (emitted > limit) break;
+        if (cursor >= from && !exdates.has(DU.ymd(cursor))) out.push(new Date(cursor));
+      }
+      cursor.setDate(cursor.getDate() + 1);
     }
-    if (store.sourceType === 'ics') {
+    return out;
+  }
+
+  /* 本地 ICS 沒有服務端展開，需在客戶端把 RRULE 攤成實例；實例 id 為 uid::stamp。 */
+  function expandLocalEvents(events, timeMin, timeMax) {
+    const out = [];
+    for (const ev of events || []) {
+      const rule = window.CW.parser.parseRRule(ev.recurrence);
+      if (!rule || rule.freq === 'none') { out.push(ev); continue; }
+      const base = DU.toDate(ev.start, ev.allDay);
+      if (!base) { out.push(ev); continue; }
+      const baseEnd = DU.toDate(ev.end, ev.allDay) || base;
+      const spanMs = Math.max(0, baseEnd.getTime() - base.getTime());
+      const allDay = Boolean(ev.allDay);
+      const baseDay = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime();
+      for (const d of localOccurrenceStarts(ev, timeMin, timeMax)) {
+        if (d.getTime() === baseDay) {
+          out.push({ ...ev, recurringEventId: ev.uid || String(ev.id).replace(/^ics:/, ''), masterStart: ev.start, masterEnd: ev.end });
+          continue;
+        }
+        const occ = allDay ? d : new Date(d.getFullYear(), d.getMonth(), d.getDate(), base.getHours(), base.getMinutes(), base.getSeconds());
+        const stamp = allDay ? DU.ymd(occ) : `${DU.ymd(occ)}T${DU.hm(occ)}`;
+        const endD = new Date(occ.getTime() + spanMs);
+        out.push({
+          ...ev,
+          id: `${ev.id}::${stamp}`,
+          recurringEventId: ev.uid || String(ev.id).replace(/^ics:/, ''),
+          originalStartTime: allDay ? { date: DU.ymd(occ) } : { dateTime: `${DU.ymd(occ)}T${DU.hm(occ)}:00` },
+          masterStart: ev.start,
+          masterEnd: ev.end,
+          start: allDay ? DU.ymd(occ) : `${DU.ymd(occ)}T${DU.hm(occ)}:00`,
+          end: allDay ? DU.ymd(endD) : `${DU.ymd(endD)}T${DU.hm(endD)}:00`
+        });
+      }
+    }
+    return out;
+  }
+
+  async function fetchRange(timeMin, timeMax, maxPages, isCurrent) {
+    if (store.route === 'local') {
+      const res = await window.api.local.list();
+      if (isCurrent && !isCurrent()) return null;
+      store.icsErrors = [];
+      return expandLocalEvents(Array.isArray(res && res.events) ? res.events : [], timeMin, timeMax);
+    }
+    if (store.route === 'ics') {
       const res = await window.api.ics.sync();
+      if (isCurrent && !isCurrent()) return null;
       if (Array.isArray(res)) {
         store.icsErrors = [];
         return res;
@@ -111,7 +254,7 @@ window.CW.api = (function () {
       store.icsErrors = Array.isArray(res && res.errors) ? res.errors : [];
       return Array.isArray(res && res.events) ? res.events : [];
     }
-    if (!store.connected) return [];
+    if (store.route !== 'google') return [];
     if (!store.calendars.length) await loadCalendars();
     return (await window.api.gcal.events({
       timeMin: timeMin.toISOString(),
@@ -122,11 +265,12 @@ window.CW.api = (function () {
   }
 
   /* 載入目前檢視範圍 */
-  async function loadEvents(days) {
+  async function loadEvents(days, isCurrent) {
     if (!days || !days.length) return [];
     const timeMin = new Date(days[0]); timeMin.setHours(0, 0, 0, 0);
     const timeMax = new Date(days[days.length - 1]); timeMax.setHours(23, 59, 59, 999);
-    const events = await fetchRange(timeMin, timeMax, 4);
+    const events = await fetchRange(timeMin, timeMax, 4, isCurrent);
+    if (events === null || (isCurrent && !isCurrent())) return null;
     store.events = events.filter(isEventFromEnabledSource);
     store.lastSync = new Date();
     return store.events;
@@ -196,33 +340,50 @@ window.CW.api = (function () {
 
   /* ---------- 寫入 ---------- */
 
+  /* Local ICS and Google share one recurrence format: RRULE:... */
+  function normalizeWriteBody(body) {
+    if (!body || !Object.prototype.hasOwnProperty.call(body, 'recurrence')) return body;
+    const source = Array.isArray(body.recurrence) ? body.recurrence : (body.recurrence ? [body.recurrence] : []);
+    const recurrence = source
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .map((item) => (/^(RRULE|EXDATE|RDATE|EXRULE)(?:;[^:]*)?:/i.test(item) ? item : `RRULE:${item}`));
+    return { ...body, recurrence };
+  }
+
   async function create(payload) {
-    if (store.sourceType === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
-    if (store.sourceType === 'local') return window.api.local.save({ body: payload.event });
+    if (store.route === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
+    const event = normalizeWriteBody(payload && payload.event);
+    if (store.route === 'local' || (payload && payload.calendarId === 'local')) {
+      return window.api.local.save({ body: event });
+    }
     const res = await window.api.gcal.createEvent({
       calendarId: payload.calendarId,
       accountId: payload.accountId,
-      event: payload.event
+      event
     });
     return res;
   }
 
   async function update(payload) {
-    if (store.sourceType === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
-    if (store.sourceType === 'local') {
-      return window.api.local.save({ eventId: payload.eventId, body: payload.patch });
+    if (store.route === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
+    const patch = normalizeWriteBody(payload && payload.patch);
+    if (store.route === 'local' || (payload && payload.calendarId === 'local')) {
+      return window.api.local.save({ eventId: payload.eventId, body: patch });
     }
     return window.api.gcal.updateEvent({
       calendarId: payload.calendarId,
       accountId: payload.accountId,
       eventId: payload.eventId,
-      patch: payload.patch
+      patch
     });
   }
 
   async function remove(payload) {
-    if (store.sourceType === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
-    if (store.sourceType === 'local') return window.api.local.remove({ eventId: payload.eventId });
+    if (store.route === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
+    if (store.route === 'local' || (payload && payload.calendarId === 'local')) {
+      return window.api.local.remove({ eventId: payload.eventId });
+    }
     return window.api.gcal.deleteEvent({
       calendarId: payload.calendarId,
       accountId: payload.accountId,
@@ -231,7 +392,7 @@ window.CW.api = (function () {
   }
 
   async function getOne(payload) {
-    if (store.sourceType === 'local') {
+    if (store.route === 'local') {
       return store.events.find((ev) => ev.id === payload.eventId) || null;
     }
     return window.api.gcal.getEvent({

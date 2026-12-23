@@ -29,6 +29,7 @@
   const UNDO_MAX_ENTRIES = 20;
   state.status = { key: 'ready', args: [] };
   state.statusVersion = 0;
+  state.loadSeq = 0;
   state.syncHint = { key: '', args: [] };
   const $ = (id) => document.getElementById(id);
 
@@ -226,6 +227,24 @@
     return d ? DU.ymd(d) : String(ev.start || '').slice(0, 10);
   }
 
+  function googleSplitOccurrence(ev, body) {
+    const startObj = body && body.start && typeof body.start === 'object' ? body.start : null;
+    const endObj = body && body.end && typeof body.end === 'object' ? body.end : null;
+    const start = startObj
+      ? String(startObj.date || startObj.dateTime || '')
+      : String((body && body.start) || (ev && ev.start) || '');
+    const end = endObj
+      ? String(endObj.date || endObj.dateTime || '')
+      : String((body && body.end) || (ev && ev.end) || '');
+    if (!start || !end) return null;
+    return {
+      ...(ev || {}),
+      start,
+      end,
+      allDay: startObj ? Boolean(startObj.date) : Boolean(ev && ev.allDay)
+    };
+  }
+
   function googleFutureSplit(master, occurrence) {
     const source = Array.isArray(master && master.recurrence)
       ? master.recurrence.slice()
@@ -263,6 +282,15 @@
       oldRecurrence: [oldRule, ...splitExtras.oldExtras],
       newRecurrence: [`RRULE:${newParts.join(';')}`, ...splitExtras.newExtras]
     };
+  }
+
+  function googleExceptionPatch(item) {
+    const patch = JSON.parse(JSON.stringify(item || {}));
+    [
+      'id', 'etag', 'htmlLink', 'created', 'updated', 'kind', 'iCalUID', 'sequence',
+      'organizer', 'creator', 'calendarId', 'accountId', 'key', 'sourceType', 'recurringEventId'
+    ].forEach((key) => delete patch[key]);
+    return patch;
   }
 
   function googleSeriesExceptions(events, masterId) {
@@ -721,7 +749,10 @@
   }
 
   async function refreshEvents() {
+    const loadSeq = ++state.loadSeq;
+    const isCurrentLoad = () => state.loadSeq === loadSeq;
     if (!API.store.connected) {
+      if (!isCurrentLoad()) return;
       API.store.events = [];
       render();
       setStatus(noSourceStatusKey());
@@ -732,7 +763,8 @@
     if (!pinnedFailure) setStatus('statusSyncing');
     const statusVersionAtStart = state.statusVersion;
     try {
-      await API.loadEvents(days);
+      const loaded = await API.loadEvents(days, isCurrentLoad);
+      if (!isCurrentLoad() || loaded === null) return;
       render();
       /* 寫入失敗可能與本次載入並行發生；不可用「已同步」蓋掉失敗提示。 */
       if (pinnedFailure || state.statusVersion !== statusVersionAtStart) return;
@@ -749,6 +781,7 @@
             : 'googleSynced'));
       }
     } catch (err) {
+      if (!isCurrentLoad()) return;
       setStatus('statusSyncFailed', String(err.message || err));
     }
   }
@@ -970,7 +1003,13 @@
           setStatus('saveFailed', m);
           return { ok: false, error: m };
         }
-        const split = googleFutureSplit(master, ev);
+        const splitOccurrence = googleSplitOccurrence(ev, body);
+        if (!splitOccurrence) {
+          const m = T.saveFailed ? T.saveFailed('拆分後的起訖時間不完整') : '拆分後的起訖時間不完整';
+          setStatus('saveFailed', m);
+          return { ok: false, error: m };
+        }
+        const split = googleFutureSplit(master, splitOccurrence);
         if (!split) {
           const m = T.saveFailed ? T.saveFailed('此系列沒有可截斷的重複規則') : '此系列沒有可截斷的重複規則';
           setStatus('saveFailed', m);
@@ -978,7 +1017,7 @@
         }
         const exceptionRoute = googleSplitExceptions(
           googleSeriesExceptions(API.store.events, masterId),
-          googleCutYmd(ev)
+          googleCutYmd(splitOccurrence)
         );
         if (exceptionRoute.after.length) {
           const m = T.saveFailed ? T.saveFailed('拆分點後仍有例外行程，請先處理例外後再拆分') : '拆分點後仍有例外行程，請先處理例外後再拆分';
@@ -995,12 +1034,29 @@
           eventId: masterIdToUse,
           patch: { recurrence: split.oldRecurrence }
         }), T.saveFailed ? T.saveFailed('') : '');
-        const created = await API.create({
-          calendarId,
-          accountId: ev.accountId,
-          event: { ...body, recurrence: split.newRecurrence }
-        });
-        assertApiOk(created, T.saveFailed ? T.saveFailed('') : '');
+        let created;
+        try {
+          created = await API.create({
+            calendarId,
+            accountId: ev.accountId,
+            event: { ...body, recurrence: split.newRecurrence }
+          });
+          assertApiOk(created, T.saveFailed ? T.saveFailed('') : '');
+        } catch (createErr) {
+          try {
+            assertApiOk(await API.update({
+              calendarId,
+              accountId: ev.accountId,
+              eventId: masterIdToUse,
+              patch: { recurrence: beforeRecurrence }
+            }), T.saveFailed ? T.saveFailed('') : '');
+          } catch (rollbackErr) {
+            const message = `${String(createErr.message || createErr)}；回滾母事件失敗：${String(rollbackErr.message || rollbackErr)}`;
+            setStatus('saveFailed', message);
+            return { ok: false, error: message };
+          }
+          throw createErr;
+        }
         API.clearRangeCache();
         await refreshEvents();
         const action = {
@@ -1230,13 +1286,13 @@
         for (const item of exceptionRoute.after) {
           const exceptionId = String(item && item.id || '');
           if (!exceptionId) continue;
+          cancelledExceptions.push({ id: exceptionId, patch: googleExceptionPatch(item) });
           assertApiOk(await API.update({
             calendarId,
             accountId: ev.accountId,
             eventId: exceptionId,
             patch: { status: 'cancelled' }
           }), T.deleteFailed ? T.deleteFailed('') : '');
-          cancelledExceptions.push({ id: exceptionId, status: String(item.status || 'confirmed') });
         }
         assertApiOk(await API.update({
           calendarId,
@@ -1261,7 +1317,7 @@
                 calendarId,
                 accountId: ev.accountId,
                 eventId: item.id,
-                patch: { status: item.status }
+                patch: item.patch
               }), T.undoFailed || '復原失敗：請稍後再試');
             }
           }
