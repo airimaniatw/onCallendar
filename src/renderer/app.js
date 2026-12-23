@@ -302,39 +302,64 @@
     });
   }
 
-  /* 刪除此及後續時，例外不能只看目前載入視窗；依母事件範圍補抓整個系列。 */
+  /* 刪除此及後續時，例外不能只看目前載入視窗；查詢不完整就中止，避免破壞性刪除。 */
   async function googleSeriesExceptionsForDelete(master, masterId, calendarId) {
     const loaded = googleSeriesExceptions(API.store.events, masterId);
-    if (!master || !calendarId || !window.api || !window.api.gcal) return loaded;
+    const incomplete = (message) => ({
+      exceptions: loaded,
+      complete: false,
+      error: T.deleteFailed ? T.deleteFailed(message) : message
+    });
+    if (!master || !calendarId || !window.api || !window.api.gcal) {
+      return incomplete('無法查詢完整系列例外，已中止刪除');
+    }
     const startDate = DU.toDate(master.start, Boolean(master.allDay)) || DU.parseYmd(String(master.start || "").slice(0, 10));
-    if (!startDate) return loaded;
+    if (!startDate) return incomplete('找不到系列開始時間，無法查詢完整例外');
     const rule = P.parseRRule(master.recurrence);
+    if (!rule) return incomplete('無法解析重複規則，已中止刪除');
     let endDate = null;
-    const untilText = String(rule && rule.until || "").replace(/[^0-9]/g, "").slice(0, 8);
+    const untilText = String(rule.until || "").replace(/[^0-9]/g, "").slice(0, 8);
     if (untilText.length === 8) {
       endDate = new Date(Number(untilText.slice(0, 4)), Number(untilText.slice(4, 6)) - 1, Number(untilText.slice(6, 8)));
     }
-    const count = Math.max(1, Number(rule && rule.count) || 0);
-    if (!endDate && count > 1) {
+    if (!endDate && rule.endType === 'count') {
+      const count = Math.max(1, Number(rule.count) || 1);
       const dates = localRuleDates(rule, startDate, Boolean(master.allDay), count + 1);
       const last = dates[dates.length - 1];
-      if (last) endDate = DU.parseYmd(String(last).slice(0, 10));
+      if (!last) return incomplete('無法計算系列結束日，已中止刪除');
+      endDate = DU.parseYmd(String(last).slice(0, 10));
     }
-    if (!endDate) endDate = new Date(startDate.getFullYear() + 10, startDate.getMonth(), startDate.getDate());
+    if (!endDate) {
+      return incomplete('此系列沒有結束日期，查詢範圍無法保證涵蓋全系列例外，已中止刪除');
+    }
+    const maxPages = 20;
+    const pageSize = 2500;
     try {
       const fetched = await window.api.gcal.events({
         timeMin: DU.startOfDay(startDate).toISOString(),
         timeMax: new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 23, 59, 59, 999).toISOString(),
         calendarIds: [calendarId],
-        maxPages: 20
+        maxPages
       });
+      const fetchedEvents = Array.isArray(fetched)
+        ? fetched
+        : (fetched && Array.isArray(fetched.events) ? fetched.events : null);
+      if (!fetchedEvents) return incomplete('系列例外查詢回傳格式不完整，已中止刪除');
+      const pageIncomplete = Array.isArray(fetched)
+        ? fetched.length >= maxPages * pageSize
+        : Boolean(fetched.nextPageToken || fetched.truncated || fetched.exceededMaxPages || fetched.complete === false);
+      if (pageIncomplete) return incomplete('系列例外查詢分頁未完成，已中止刪除');
       const merged = new Map();
-      [...loaded, ...(Array.isArray(fetched) ? fetched : [])].forEach((item) => {
+      [...loaded, ...fetchedEvents].forEach((item) => {
         if (item && item.id) merged.set(item.id, item);
       });
-      return googleSeriesExceptions(Array.from(merged.values()), masterId);
-    } catch {
-      return loaded;
+      return {
+        exceptions: googleSeriesExceptions(Array.from(merged.values()), masterId),
+        complete: true,
+        error: ''
+      };
+    } catch (err) {
+      return incomplete(`系列例外查詢失敗：${String(err.message || err)}，已中止刪除`);
     }
   }
 
@@ -1352,8 +1377,12 @@
           ? master.recurrence.slice()
           : (master.recurrence ? [String(master.recurrence)] : []);
         const masterIdToUse = master.id || masterId;
+        const exceptionQuery = await googleSeriesExceptionsForDelete(master, masterId, calendarId);
+        if (!exceptionQuery.complete) {
+          throw new Error(exceptionQuery.error || (T.deleteFailed ? T.deleteFailed('系列例外查詢不完整，已中止刪除') : '系列例外查詢不完整，已中止刪除'));
+        }
         const exceptionRoute = googleSplitExceptions(
-          await googleSeriesExceptionsForDelete(master, masterId, calendarId),
+          exceptionQuery.exceptions,
           googleCutYmd(ev)
         );
         const cancelledExceptions = [];

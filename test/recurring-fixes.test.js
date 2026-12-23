@@ -498,3 +498,147 @@ test('Editor toBody 與 doUpdate future 拆分整合：保留 BYMONTHDAY=29 與�
   assert.equal(captured[0].masterRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=1');
   assert.equal(captured[0].create.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=29;COUNT=9');
 });
+
+function loadGoogleDelete(events, master, updates, statuses) {
+  return loadAppHelpers([
+    'localExtraDate', 'splitLocalRuleExtras', 'localNthWeekday', 'localRuleDates',
+    'googleCutYmd', 'googleFutureSplit', 'googleSeriesExceptions',
+    'googleSeriesExceptionsForDelete', 'googleSplitExceptions', 'googleExceptionPatch',
+    'assertApiOk', 'resolveMutationEventId', 'isFirstOccurrence',
+    'eventActionKey', 'actionLabel', 'doDelete'
+  ], 'doDelete', {
+    window: { api: { gcal: { events }, local: {} } },
+    API: {
+      store: {
+        events: [{
+          id: 'loaded-exception',
+          sourceType: 'google',
+          recurringEventId: 'master-one',
+          start: '2026-12-12T10:00:00'
+        }],
+        sourceType: 'google'
+      },
+      getOne: async () => master,
+      update: async (payload) => { updates.push(payload); return { ok: true }; },
+      clearRangeCache: () => {}
+    },
+    refreshEvents: async () => {},
+    pushUndo: () => {},
+    setReceiptStatus: () => {},
+    setStatus: (key, message) => statuses.push({ key, message }),
+    clearSyncHintForError: () => {},
+    T: {}
+  });
+}
+
+const googleMasterFixture = {
+  id: 'master-one',
+  sourceType: 'google',
+  start: '2026-11-30T09:00:00',
+  allDay: false,
+  recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
+};
+
+const googleOccurrenceFixture = {
+  sourceType: 'google',
+  key: 'cal-one',
+  id: 'instance-one',
+  recurringEventId: 'master-one',
+  start: '2026-12-30T09:00:00',
+  allDay: false,
+  title: '#5'
+};
+
+test('Google 系列例外查詢失敗時中止刪除，不退回 loaded 繼續刪除', async () => {
+  const updates = [];
+  const statuses = [];
+  const doDelete = loadGoogleDelete(async () => {
+    throw new Error('network down');
+  }, googleMasterFixture, updates, statuses);
+
+  await doDelete(googleOccurrenceFixture, 'future');
+  assert.equal(updates.length, 0);
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].key, 'deleteFailed');
+  assert.match(statuses[0].message, /系列例外查詢失敗/);
+});
+
+test('Google 系列例外查詢分頁未完成時中止刪除', async () => {
+  const updates = [];
+  const statuses = [];
+  const doDelete = loadGoogleDelete(async () => ({
+    events: [],
+    nextPageToken: 'next-page'
+  }), googleMasterFixture, updates, statuses);
+
+  await doDelete(googleOccurrenceFixture, 'future');
+  assert.equal(updates.length, 0);
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].key, 'deleteFailed');
+  assert.match(statuses[0].message, /分頁未完成/);
+});
+
+test('Editor toBody recurrenceTouched=true 保留使用者自訂規則', async () => {
+  const toBody = loadEditorHelpers(['recurrenceExtras', 'toBody'], 'toBody');
+  const body = toBody({
+    title: '#5',
+    location: '',
+    description: '',
+    allDay: false,
+    startDate: '2026-12-29',
+    startTime: '09:00',
+    endDate: '2026-12-29',
+    endTime: '10:00',
+    calendarId: 'local',
+    freq: 'monthly',
+    interval: 1,
+    byDay: [],
+    nth: 1,
+    weekday: 'MO',
+    byMonth: 12,
+    byMonthDay: 28,
+    endType: 'count',
+    count: 8,
+    until: '',
+    customFreq: 'WEEKLY',
+    recurrenceTouched: true
+  }, { includeRecurrence: true });
+  assert.equal(body.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=28;COUNT=8');
+
+  const captured = [];
+  const doUpdate = loadAppHelpers([
+    'isFirstOccurrence', 'localSeriesCut', 'localRuleForStart', 'withLocalRule',
+    'splitLocalRuleExtras', 'countLocalExtraDates', 'localNthWeekday', 'localRuleDates',
+    'truncateLocalSeries', 'newLocalUid', 'localEventSnapshot', 'localMasterSnapshot',
+    'eventActionKey', 'actionLabel', 'assertApiOk', 'doUpdate'
+  ], 'doUpdate', {
+    window: { api: { local: { split: async (payload) => { captured.push(payload); return { ok: true }; } } } },
+    API: { store: { events: [], sourceType: 'local' }, clearRangeCache: () => {} },
+    refreshEvents: async () => {},
+    pushUndo: () => {},
+    setStatus: () => {},
+    setReceiptStatus: () => {},
+    clearSyncHintForError: () => {},
+    T: {}
+  });
+
+  await doUpdate({
+    sourceType: 'local',
+    key: 'local',
+    id: 'ics:local-series',
+    uid: 'local-series',
+    recurringEventId: 'local-series',
+    title: '#5',
+    allDay: false,
+    start: '2026-12-29T09:00:00',
+    end: '2026-12-29T10:00:00',
+    masterStart: '2026-11-30T09:00:00',
+    masterEnd: '2026-11-30T10:00:00',
+    recurrenceId: '2026-12-30T09:00:00.000Z',
+    recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
+  }, body, 'future', true);
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].masterRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=1');
+  assert.equal(captured[0].create.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=28;COUNT=8');
+});
