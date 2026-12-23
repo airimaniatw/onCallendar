@@ -8,6 +8,7 @@
   const PK = window.CW.pickers;
   const ICONS = window.CW.icons;
   const T = window.CW.t;
+  const P = window.CW.parser;
 
   const state = {
     settings: null,
@@ -25,7 +26,7 @@
   const els = {};
   let undoBusy = false;
   /* ?????1 = ??????????? >1 ????? N ?? */
-  const UNDO_MAX_ENTRIES = 1;
+  const UNDO_MAX_ENTRIES = 20;
   state.status = { key: 'ready', args: [] };
   state.syncHint = { key: '', args: [] };
   const $ = (id) => document.getElementById(id);
@@ -74,9 +75,7 @@
 
   function pushUndo(action) {
     if (!action) return;
-    if (action.key) {
-      state.undoStack = state.undoStack.filter((item) => item.key !== action.key);
-    }
+    /* 每次操作都保留快照，同一事件连续编辑也能逐步回退。 */
     state.undoStack.push(action);
     if (UNDO_MAX_ENTRIES > 0 && state.undoStack.length > UNDO_MAX_ENTRIES) {
       state.undoStack.splice(0, state.undoStack.length - UNDO_MAX_ENTRIES);
@@ -100,21 +99,299 @@
     return res;
   }
 
-  function createdEventRef(res, fallbackCalendarId, fallbackAccountId) {
+  function createdEventRef(res, fallbackCalendarId, fallbackAccountId, fallbackSourceType) {
     const rawId = res && (res.eventId || res.id);
     return {
       eventId: rawId ? String(rawId) : '',
       calendarId: (res && (res.calendarId || res.key)) || fallbackCalendarId || '',
-      accountId: (res && res.accountId) || fallbackAccountId || ''
+      accountId: (res && res.accountId) || fallbackAccountId || '',
+      sourceType: (res && res.sourceType) || fallbackSourceType || ''
     };
   }
 
-  function eventBody(ev) {
+  /* 依操作范围选择写入目标：单次操作写实例，整个系列才写主事件。 */
+  function resolveMutationEventId(ev, scope, targetId, seriesScope) {
+    if (!ev) return targetId || '';
+    if (ev.sourceType === 'local') {
+      const uid = ev.uid || String(ev.recurringEventId || '').split('::')[0];
+      return uid ? 'ics:' + uid : targetId;
+    }
+    return ev.recurringEventId && scope === seriesScope ? ev.recurringEventId : targetId;
+  }
+
+  function eventActionKey(ev, targetId) {
+    const source = (ev && ev.sourceType) || API.store.sourceType || '';
+    const calendarId = (ev && (ev.key || ev.calendarId)) || '';
+    const recurringId = (ev && ev.recurringEventId) || '';
+    const uid = (ev && (ev.uid || ev.iCalUID)) || '';
+    const recurrenceId = (ev && (ev.recurrenceId || ev.originalStartTime?.dateTime || ev.originalStartTime?.date)) || '';
+    return `event:${source}:${calendarId}:${targetId || (ev && ev.id) || ''}:${recurringId}:${recurrenceId}:${uid}`;
+  }
+
+  /* 把展開實例的開始時間轉成 ICS EXDATE token（本地時間、無時區後綴）。 */
+  function exdateToken(ev) {
+    if (!ev) return '';
+    if (ev.allDay) return String(ev.start || '').slice(0, 10).replace(/-/g, '');
+    const d = DU.toDate(ev.start, false);
+    if (!d) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  }
+
+  /* 在既有重複規則後追加 EXDATE；同一時間點不重複寫入。 */
+  function recurrenceWithExdate(ev) {
+    const source = Array.isArray(ev.recurrence)
+      ? ev.recurrence.slice()
+      : (ev.recurrence ? [String(ev.recurrence)] : []);
+    const token = exdateToken(ev);
+    if (!token) return source;
+    const exists = source.some((line) => {
+      const text = String(line || '').trim();
+      return /^EXDATE(?:;[^:]*)?:/i.test(text)
+        && text.split(':').slice(1).join(':').split(',').some((part) => part.trim() === token);
+    });
+    if (!exists) source.push(`EXDATE${ev.allDay ? ';VALUE=DATE' : ''}:${token}`);
+    return source;
+  }
+
+  /* 本地 ICS 的 future 拆分：只截斷母事件規則，新序列使用新 UID。 */
+  function localRuleExtras(input) {
+    const source = Array.isArray(input) ? input : (input ? [input] : []);
+    return source
+      .map((line) => String(line || '').trim())
+      .filter((line) => /^(EXDATE|RDATE|EXRULE)(?:;[^:]*)?:/i.test(line));
+  }
+
+  function withLocalRule(input, rule, extras) {
+    const source = Array.isArray(extras) ? extras.slice() : [];
+    return rule ? [rule, ...source] : source;
+  }
+
+  function localExtraDate(token, allDay) {
+    const text = String(token || '').trim();
+    if (!text) return '';
+    if (allDay) {
+      const m = /^(\d{4})(\d{2})(\d{2})/.exec(text);
+      return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+    }
+    const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(text);
+    return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : '';
+  }
+
+  /* 拆分點 S：EXDATE/RDATE < S 留在母序列，>= S 歸新序列。 */
+  function splitLocalRuleExtras(input, cut, allDay) {
+    const source = Array.isArray(input) ? input : (input ? [input] : []);
+    const cutValue = String(cut || '').slice(0, allDay ? 10 : 19);
+    const oldExtras = [];
+    const newExtras = [];
+    for (const raw of source) {
+      const line = String(raw || '').trim();
+      if (!line) continue;
+      const m = /^(EXDATE|RDATE)(;[^:]*)?:(.*)$/i.exec(line);
+      if (!m) {
+        if (/^RRULE:/i.test(line)) continue;
+        oldExtras.push(line);
+        newExtras.push(line);
+        continue;
+      }
+      const name = m[1].toUpperCase();
+      const params = m[2] || '';
+      const oldTokens = [];
+      const newTokens = [];
+      for (const token of m[3].split(',').map((part) => part.trim()).filter(Boolean)) {
+        const date = localExtraDate(token, allDay);
+        if (date && date < cutValue) oldTokens.push(token);
+        else newTokens.push(token);
+      }
+      if (oldTokens.length) oldExtras.push(`${name}${params}:${oldTokens.join(',')}`);
+      if (newTokens.length) newExtras.push(`${name}${params}:${newTokens.join(',')}`);
+    }
+    return { oldExtras, newExtras };
+  }
+
+  function countLocalExtraDates(input, allDay, kind) {
+    const source = Array.isArray(input) ? input : (input ? [input] : []);
+    const dates = new Set();
+    for (const raw of source) {
+      const m = /^(EXDATE|RDATE)(;[^:]*)?:(.*)$/i.exec(String(raw || '').trim());
+      if (!m || m[1].toUpperCase() !== kind) continue;
+      for (const token of m[3].split(',').map((part) => part.trim()).filter(Boolean)) {
+        const date = localExtraDate(token, allDay);
+        if (date) dates.add(date);
+      }
+    }
+    return dates.size;
+  }
+
+  function localNthWeekday(date, nth, weekday) {
+    const keys = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    const target = keys.indexOf(String(weekday || '').toUpperCase());
+    if (target < 0 || date.getDay() !== target) return false;
+    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    if (Number(nth) === -1) return date.getDate() + 7 > lastDay;
+    const first = new Date(date.getFullYear(), date.getMonth(), 1);
+    const firstHit = 1 + ((target - first.getDay() + 7) % 7);
+    return date.getDate() === firstHit + (Math.max(1, Number(nth) || 1) - 1) * 7;
+  }
+
+  /* 只枚舉本地規則會產生的日期，用來把 COUNT 精準換算成截斷點。 */
+  function localRuleDates(rule, masterStart, allDay, limit = 1000) {
+    const base = masterStart instanceof Date ? new Date(masterStart) : DU.toDate(masterStart, allDay);
+    if (!base) return [];
+    const freq = String(rule.freq || '').toLowerCase();
+    const unit = freq === 'custom' ? String(rule.customFreq || 'WEEKLY').toUpperCase() : freq.toUpperCase();
+    const step = Math.max(1, Number(rule.interval) || 1);
+    const byDay = Array.isArray(rule.byDay) ? rule.byDay.map((d) => String(d).toUpperCase()) : [];
+    const keys = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    const until = rule.until ? DU.parseYmd(rule.until) : null;
+    if (until) until.setHours(23, 59, 59, 999);
+    const maxCount = rule.endType === 'count' ? Math.max(1, Number(rule.count) || 1) : Infinity;
+    const out = [];
+    let cursor = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    const hardStop = new Date(base.getTime() + 366 * 10 * 86400000);
+    while (cursor <= hardStop && out.length < limit && out.length < maxCount) {
+      if (until && cursor > until) break;
+      const dayDiff = DU.daysBetween(base, cursor);
+      let hit = false;
+      if (unit === 'DAILY') {
+        hit = dayDiff % step === 0;
+      } else if (unit === 'WEEKLY') {
+        const key = keys[cursor.getDay()];
+        const weeklyHit = byDay.length ? byDay.includes(key) : key === keys[base.getDay()];
+        hit = weeklyHit && Math.floor(dayDiff / 7) % step === 0;
+      } else if (unit === 'WEEKDAYS') {
+        hit = cursor.getDay() >= 1 && cursor.getDay() <= 5 && Math.floor(dayDiff / 7) % step === 0;
+      } else if (unit === 'MONTHLY') {
+        const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + cursor.getMonth() - base.getMonth();
+        const day = Number(rule.byMonthDay) || base.getDate();
+        hit = monthDiff >= 0 && monthDiff % step === 0 && cursor.getDate() === day;
+      } else if (unit === 'MONTHLYNTH' || unit === 'MONTHLYLAST') {
+        const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + cursor.getMonth() - base.getMonth();
+        hit = monthDiff >= 0 && monthDiff % step === 0
+          && localNthWeekday(cursor, unit === 'MONTHLYLAST' ? -1 : (Number(rule.nth) || 1), rule.weekday || keys[base.getDay()]);
+      } else if (unit === 'YEARLY') {
+        const yearDiff = cursor.getFullYear() - base.getFullYear();
+        const month = Number(rule.byMonth) || base.getMonth() + 1;
+        const day = Number(rule.byMonthDay) || base.getDate();
+        hit = yearDiff >= 0 && yearDiff % step === 0 && cursor.getMonth() + 1 === month && cursor.getDate() === day;
+      } else {
+        return [];
+      }
+      if (hit) out.push(DU.ymd(cursor));
+      cursor = DU.addDays(cursor, 1);
+    }
+    return out;
+  }
+
+  function truncateLocalSeries(ev, occurrenceStart) {
+    const rule = P.parseRRule(ev.recurrence);
+    if (!rule || rule.freq === 'none') throw new Error('此行程沒有可拆分的重複規則');
+    const base = DU.toDate(ev.masterStart || ev.start, ev.allDay);
+    const cut = DU.toDate(occurrenceStart, ev.allDay);
+    if (!base || !cut) throw new Error('缺少可拆分的開始時間');
+    if (DU.startOfDay(cut).getTime() <= DU.startOfDay(base).getTime()) {
+      throw new Error('第一筆無法拆分為此及後續');
+    }
+    const cutYmd = DU.ymd(cut);
+    const cutoff = DU.ymd(DU.addDays(DU.startOfDay(cut), -1));
+    const extras = splitLocalRuleExtras(ev.recurrence, cutYmd, ev.allDay);
+    let oldRule;
+    let newRule;
+    if (rule.endType === 'count') {
+      const dates = localRuleDates(rule, base, ev.allDay, 1000);
+      const index = dates.indexOf(cutYmd);
+      if (index <= 0 || index >= dates.length) throw new Error('COUNT 無法精準對齊，已中止拆分');
+      const total = Number(rule.count) || dates.length;
+      if (total > dates.length) throw new Error('COUNT 無法精準對齊，已中止拆分');
+      const excludedBefore = countLocalExtraDates(extras.oldExtras, ev.allDay, 'EXDATE');
+      const excludedAfter = countLocalExtraDates(extras.newExtras, ev.allDay, 'EXDATE');
+      const visibleBefore = index - excludedBefore;
+      const visibleAfter = total - index - excludedAfter;
+      if (visibleBefore < 1 || visibleAfter < 1) throw new Error('COUNT 無法精準對齊，已中止拆分');
+      /* EXDATE 會在展開後被剔除，RRULE 的 COUNT 仍用實例索引，
+         上面的 visibleBefore/visibleAfter 用於確認兩段都還有可見實例。 */
+      oldRule = P.buildRRule({ ...rule, endType: 'count', count: index, allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...rule, endType: 'count', count: total - index, allDay: ev.allDay, floatingUntil: true });
+    } else if (rule.endType === 'until') {
+      if (!rule.until) throw new Error('缺少 UNTIL，已中止拆分');
+      if (rule.until < cutoff) throw new Error('原序列已早於拆分點結束');
+      oldRule = P.buildRRule({ ...rule, endType: 'until', until: cutoff, allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...rule, endType: 'until', until: rule.until, allDay: ev.allDay, floatingUntil: true });
+    } else {
+      oldRule = P.buildRRule({ ...rule, endType: 'until', until: cutoff, allDay: ev.allDay, floatingUntil: true });
+      newRule = P.buildRRule({ ...rule, endType: 'never', allDay: ev.allDay, floatingUntil: true });
+    }
+    if (!oldRule || !newRule) throw new Error('重複規則截斷失敗');
+    return {
+      oldRecurrence: withLocalRule(ev.recurrence, oldRule, extras.oldExtras),
+      newRecurrence: withLocalRule(ev.recurrence, newRule, extras.newExtras)
+    };
+  }
+
+  function newLocalUid() {
+    return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`;
+  }
+
+  function localEventSnapshot(ev, uid, recurrence) {
+    return {
+      uid: String(uid || ev.uid || ''),
+      title: String(ev.title || ev.summary || ''),
+      description: String(ev.description || ''),
+      location: String(ev.location || ''),
+      allDay: Boolean(ev.allDay),
+      start: String(ev.start || ''),
+      end: String(ev.end || ''),
+      recurrence: Array.isArray(recurrence)
+        ? recurrence.slice()
+        : (recurrence ? [String(recurrence)] : null),
+      reminders: ev.reminders && typeof ev.reminders === 'object'
+        ? JSON.parse(JSON.stringify(ev.reminders))
+        : null
+    };
+  }
+
+  function localMasterSnapshot(ev, uid, recurrence) {
+    const snap = localEventSnapshot(ev, uid, recurrence);
+    snap.start = String(ev.masterStart || ev.start || '');
+    snap.end = String(ev.masterEnd || ev.end || '');
+    return snap;
+  }
+
+  async function restoreLocalSnapshot(beforeEvents, afterEvents) {
+    const before = Array.isArray(beforeEvents) ? beforeEvents : [];
+    const after = Array.isArray(afterEvents) ? afterEvents : [];
+    const beforeUids = new Set(before.map((ev) => String(ev.uid || '')).filter(Boolean));
+    for (const ev of after) {
+      const uid = String(ev.uid || '');
+      if (uid && !beforeUids.has(uid)) {
+        try { await window.api.local.remove({ eventId: `ics:${uid}` }); } catch { /* ignore */ }
+      }
+    }
+    for (const ev of before) {
+      const uid = String(ev.uid || '');
+      if (!uid) continue;
+      await window.api.local.save({
+        eventId: `ics:${uid}`,
+        body: eventBody(ev, { includeRecurrence: true, includeReminders: true })
+      });
+    }
+    API.clearRangeCache();
+    await refreshEvents();
+  }
+
+  function actionLabel(verb, ev) {
+    return `${verb}「${String((ev && (ev.title || ev.summary)) || T.untitledEvent || '')}」`;
+  }
+
+  function eventBody(ev, opts = {}) {
     const body = {
       summary: ev.title || '',
       location: ev.location || '',
       description: ev.description || ''
     };
+    /* 撤銷刪除時要沿用原 UID，否則重建後會變成另一顆事件。 */
+    if (ev.uid) body.uid = String(ev.uid);
+    if (ev.iCalUID) body.iCalUID = String(ev.iCalUID);
     if (ev.allDay) {
       body.start = { date: String(ev.start).slice(0, 10), dateTime: null, timeZone: null };
       body.end = { date: String(ev.end).slice(0, 10), dateTime: null, timeZone: null };
@@ -123,13 +400,24 @@
       body.start = { dateTime: DU.toGoogleDateTime(new Date(ev.start)), timeZone: tz, date: null };
       body.end = { dateTime: DU.toGoogleDateTime(new Date(ev.end)), timeZone: tz, date: null };
     }
-    if (Array.isArray(ev.recurrence) && ev.recurrence.length) body.recurrence = ev.recurrence.slice();
+    /* Undo 必須能還原「原本沒有重複」與「原本沒有提醒」兩種狀態；
+       但單次例外事件不可送出 recurrence，否則會誤改整串。 */
+    if (opts.includeRecurrence !== false) {
+      body.recurrence = Array.isArray(ev.recurrence)
+        ? ev.recurrence.slice()
+        : (ev.recurrence ? [String(ev.recurrence)] : []);
+    }
+    if (opts.includeReminders !== false) {
+      body.reminders = ev.reminders && typeof ev.reminders === 'object'
+        ? JSON.parse(JSON.stringify(ev.reminders))
+        : { useDefault: false, overrides: [] };
+    }
     return body;
   }
 
   async function removeCreatedEvent(ref) {
     if (!ref || !ref.eventId) throw new Error(T.undoMissingEventId || '缺少事件識別，無法復原');
-    assertApiOk(await API.remove({ calendarId: ref.calendarId, accountId: ref.accountId, eventId: ref.eventId }), T.undoFailed ? T.undoFailed('') : '');
+    assertApiOk(await API.remove({ calendarId: ref.calendarId, accountId: ref.accountId, eventId: ref.eventId }), T.undoFailed || '復原失敗：請稍後再試');
   }
 
   async function undoLastChange() {
@@ -314,10 +602,18 @@
     renderSearchResults();
   }
 
+  /* 無可用來源時，依使用者選定的來源給出可理解的提示，而不是一律說 Google 未連線 */
+  function noSourceStatusKey() {
+    if (API.store.sourceType === 'local') return 'statusLocalMissing';
+    if (API.store.sourceType === 'ics') return 'statusIcsMissing';
+    return 'statusNotConnected';
+  }
+
   async function refreshEvents() {
     if (!API.store.connected) {
       API.store.events = [];
       render();
+      setStatus(noSourceStatusKey());
       return;
     }
     const { days } = visibleDays();
@@ -331,7 +627,11 @@
         setSyncHintText(errs.map((e) => e.message).join('；'));
       } else {
         setStatus('statusSynced', API.store.events.length);
-        setSyncHint(API.store.sourceType === 'ics' ? 'icsSynced' : 'googleSynced');
+        setSyncHint(API.store.route === 'ics'
+          ? 'icsSynced'
+          : (API.store.route === 'local'
+            ? (API.store.sourceType === 'local' ? 'localSynced' : 'localFallbackHint')
+            : 'googleSynced'));
       }
     } catch (err) {
       setStatus('statusSyncFailed', String(err.message || err));
@@ -372,8 +672,8 @@
   async function openEditorForDate(dateKey) {
     try {
       if (window.api.win.armModal) window.api.win.armModal();
-      if (API.store.sourceType === 'local' && !API.store.localConfigured) {
-        setStatus('selectLocalFolder');
+      if (!API.store.connected) {
+        setStatus(noSourceStatusKey());
         return;
       }
       const calendars = await currentCalendars();
@@ -405,10 +705,10 @@
         readOnly,
         onDone: async (result) => {
           if (!result) return;
-          if (result.action === 'delete') await doDelete(ev);
+          if (result.action === 'delete') await doDelete(ev, result.deleteScope || 'series');
           else if (result.action === 'save') {
             if (result.mode === 'create') await doCreate(result, result.fromCopy ? 'copiedEvent' : 'created');
-            else await doUpdate(ev, result.body);
+            else await doUpdate(ev, result.body, result.saveScope || 'all');
           }
         }
       });
@@ -417,12 +717,30 @@
     }
   }
 
+  function localMainName(file) {
+    const s = String(file || '').trim();
+    if (!s) return '';
+    return s.split(/[\\/]/).pop() || s;
+  }
+
   async function currentCalendars() {
     const base = (API.store.calendars && API.store.calendars.length) ? API.store.calendars.slice() : [];
     if (API.store.sourceType === 'local') {
-      return API.store.localConfigured
-        ? [{ id: 'local', key: 'local', name: T.localCalendar, writable: true }]
-        : [];
+      if (!API.store.localConfigured) return [];
+      if (!API.store.localFile) {
+        try {
+          const info = await window.api.local.list();
+          API.store.localFile = (info && info.file) || '';
+          API.store.localConfigured = Boolean(info && info.configured);
+        } catch { /* keep fallback */ }
+      }
+      return [{
+        id: 'local', key: 'local',
+        name: localMainName(API.store.localFile) || T.localCalendar,
+        title: API.store.localFile || '',
+        writable: true,
+        local: true
+      }];
     }
     if (API.store.sourceType === 'ics') {
       return [{ id: 'ics', key: 'ics', name: T.icsSubscription || 'ICS 訂閱', writable: false }];
@@ -442,9 +760,9 @@
       API.clearRangeCache();
       await refreshEvents();
       const title = String((result.body && result.body.summary) || T.untitledEvent || '');
-      const ref = createdEventRef(res, calendarId, accountId);
+      const ref = createdEventRef(res, calendarId, accountId, API.store.sourceType);
       if (ref.eventId) {
-        const action = { key: `event:${calendarId}:${ref.eventId}`, run: () => removeCreatedEvent(ref) };
+        const action = { key: eventActionKey(ref, ref.eventId), run: () => removeCreatedEvent(ref) };
         pushUndo(action);
         setReceiptStatus(statusKey === 'copiedEvent' ? 'copyReceipt' : 'createdReceipt', action, title);
       } else {
@@ -460,44 +778,283 @@
     }
   }
 
-  async function doUpdate(ev, body) {
+  async function doUpdate(ev, body, saveScope = 'all') {
     try {
       const calendarId = ev.key || ev.calendarId;
-      const targetId = ev.recurringEventId || ev.id;
-      const before = ev.recurringEventId
-        ? await API.getOne({ calendarId, accountId: ev.accountId, eventId: ev.recurringEventId })
-        : ev;
-      assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: targetId, patch: body }), T.saveFailed ? T.saveFailed('') : '');
+      const targetId = ev.id;
+      const uid = ev.uid || String(ev.recurringEventId || '').split('::')[0];
+      const originalRecurrence = Array.isArray(ev.recurrence)
+        ? ev.recurrence.slice()
+        : (ev.recurrence ? [String(ev.recurrence)] : []);
+      const title = String((body && body.summary) || ev.title || T.untitledEvent || '');
+      /* 本地日曆：此及後續→截斷母序列，並以新 UID 建立後續序列。 */
+      if (ev.sourceType === 'local' && ev.recurringEventId && saveScope === 'future') {
+        const split = truncateLocalSeries(ev, ev.start);
+        const newUid = newLocalUid();
+        const nextBody = JSON.parse(JSON.stringify(body));
+        nextBody.uid = newUid;
+        delete nextBody.iCalUID;
+        const editedRecurrence = Array.isArray(body.recurrence)
+          ? body.recurrence.slice()
+          : (body.recurrence ? [String(body.recurrence)] : null);
+        nextBody.recurrence = editedRecurrence && editedRecurrence.length ? editedRecurrence : split.newRecurrence;
+        assertApiOk(await window.api.local.split({
+          masterUid: uid,
+          masterRecurrence: split.oldRecurrence,
+          create: nextBody,
+          cut: ev.start
+        }), T.saveFailed ? T.saveFailed('') : '');
+        API.clearRangeCache();
+        await refreshEvents();
+        const before = [localMasterSnapshot(ev, uid, originalRecurrence)];
+        const childStart = nextBody.start || {};
+        const childEnd = nextBody.end || {};
+        const after = [
+          localMasterSnapshot(ev, uid, split.oldRecurrence),
+          localEventSnapshot({
+            title: String(nextBody.summary || ev.title || ''),
+            description: String(nextBody.description || ''),
+            location: String(nextBody.location || ''),
+            allDay: Boolean(childStart.date),
+            start: String(childStart.date || childStart.dateTime || ''),
+            end: String(childEnd.date || childEnd.dateTime || ''),
+            recurrence: split.newRecurrence,
+            reminders: nextBody.reminders || null
+          }, newUid, split.newRecurrence)
+        ];
+        const action = {
+          key: eventActionKey(ev, targetId),
+          label: actionLabel('拆分', ev),
+          before,
+          after,
+          run: async () => restoreLocalSnapshot(before, after)
+        };
+        pushUndo(action);
+        setReceiptStatus('updatedReceipt', action, title);
+        return;
+      }
+      /* 本地日曆：僅此行程→主事件加 EXDATE 並另建單次事件；
+         其餘→整串保存。 */
+      let updatedSeriesStart = '';
+      let updatedSeriesEnd = '';
+      if (ev.sourceType === 'local' && ev.recurringEventId) {
+        if (saveScope === 'instance') {
+          const original = [localMasterSnapshot(ev, uid, originalRecurrence)];
+          const exdateRecurrence = recurrenceWithExdate(ev);
+          assertApiOk(await window.api.local.save({
+            eventId: 'ics:' + uid,
+            body: { recurrence: exdateRecurrence }
+          }), T.saveFailed ? T.saveFailed('') : '');
+          const single = { ...body };
+          delete single.recurrence;
+          delete single.uid;
+          delete single.iCalUID;
+          const created = await window.api.local.save({ body: single });
+          assertApiOk(created, T.saveFailed ? T.saveFailed('') : '');
+          API.clearRangeCache();
+          await refreshEvents();
+          const createdUid = String((created && created.eventId) || '').replace(/^ics:/, '');
+          const singleStart = single.start || {};
+          const singleEnd = single.end || {};
+          const after = [
+            localMasterSnapshot(ev, uid, exdateRecurrence),
+            localEventSnapshot({
+              title: String(single.summary || ev.title || ''),
+              description: String(single.description || ''),
+              location: String(single.location || ''),
+              allDay: Boolean(singleStart.date),
+              start: String(singleStart.date || singleStart.dateTime || ''),
+              end: String(singleEnd.date || singleEnd.dateTime || ''),
+              recurrence: null,
+              reminders: single.reminders || null
+            }, createdUid, null)
+          ];
+          const action = {
+            key: eventActionKey(ev, targetId),
+            label: actionLabel('更新', ev),
+            before: original,
+            after,
+            run: async () => restoreLocalSnapshot(original, after)
+          };
+          pushUndo(action);
+          setReceiptStatus('updatedReceipt', action, title);
+          return;
+        }
+        const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(ev.masterStart));
+        const occurrenceStart = String(ev.start || '');
+        const occurrenceEnd = String(ev.end || '');
+        const editedStart = body && body.start ? String(body.start.date || body.start.dateTime || '') : '';
+        const editedEnd = body && body.end ? String(body.end.date || body.end.dateTime || '') : '';
+        const startChanged = Boolean(editedStart && occurrenceStart && editedStart !== occurrenceStart);
+        const endChanged = Boolean(editedEnd && occurrenceEnd && editedEnd !== occurrenceEnd);
+        const masterStart = DU.toDate(ev.masterStart || occurrenceStart, allDay);
+        const masterEnd = DU.toDate(ev.masterEnd || occurrenceEnd, allDay);
+        const editedStartDate = DU.toDate(startChanged ? editedStart : occurrenceStart, allDay);
+        const editedEndDate = DU.toDate(endChanged ? editedEnd : occurrenceEnd, allDay);
+        let spanMs = masterStart && masterEnd ? masterEnd.getTime() - masterStart.getTime() : 0;
+        if (endChanged && editedStartDate && editedEndDate) {
+          spanMs = editedEndDate.getTime() - editedStartDate.getTime();
+        }
+        spanMs = Math.max(0, spanMs);
+        const nextStartDate = startChanged ? editedStartDate : masterStart;
+        const nextEndDate = nextStartDate ? new Date(nextStartDate.getTime() + spanMs) : null;
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const dateTimeOf = (d) => `${DU.ymd(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+        updatedSeriesStart = nextStartDate ? (allDay ? DU.ymd(nextStartDate) : dateTimeOf(nextStartDate)) : String(ev.masterStart || occurrenceStart);
+        updatedSeriesEnd = nextEndDate ? (allDay ? DU.ymd(nextEndDate) : dateTimeOf(nextEndDate)) : String(ev.masterEnd || occurrenceEnd);
+        body = {
+          ...body,
+          start: allDay
+            ? { date: updatedSeriesStart, dateTime: null, timeZone: null }
+            : { dateTime: updatedSeriesStart, timeZone: DU.localTimeZone(), date: null },
+          end: allDay
+            ? { date: updatedSeriesEnd, dateTime: null, timeZone: null }
+            : { dateTime: updatedSeriesEnd, timeZone: DU.localTimeZone(), date: null }
+        };
+      }
+      const before = JSON.parse(JSON.stringify(ev));
+      const localBefore = ev.sourceType === 'local' ? [localMasterSnapshot(ev, uid, originalRecurrence)] : null;
+      const seriesUpdate = Boolean(ev.recurringEventId) && saveScope !== 'instance';
+      const updateId = resolveMutationEventId(ev, saveScope, targetId, 'all');
+      let updated;
+      try {
+        updated = await API.update({ calendarId, accountId: ev.accountId, eventId: updateId, patch: body });
+        assertApiOk(updated, T.saveFailed ? T.saveFailed('') : '');
+      } catch (updateErr) {
+        const m = String(updateErr.message || updateErr);
+        setStatus('saveFailed', m);
+        return { ok: false, error: m };
+      }
       API.clearRangeCache();
-      await refreshEvents();
-      const action = { key: `event:${calendarId}:${targetId}`, run: async () => assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: targetId, patch: eventBody(before) }), T.saveFailed ? T.saveFailed('') : '') };
+      try {
+        await refreshEvents();
+      } catch (refreshErr) {
+        const m = String(refreshErr.message || refreshErr);
+        setStatus('saveFailed', m);
+        return { ok: false, error: m };
+      }
+      const afterEvent = {
+        ...before,
+        title: String((body && body.summary) || before.title || ''),
+        description: String((body && body.description) || before.description || ''),
+        location: String((body && body.location) || before.location || ''),
+        allDay: body && body.start ? Boolean(body.start.date) : before.allDay,
+        start: body && body.start ? String(body.start.date || body.start.dateTime || before.start) : before.start,
+        end: body && body.end ? String(body.end.date || body.end.dateTime || before.end) : before.end,
+        recurrence: body && body.recurrence !== undefined
+          ? (Array.isArray(body.recurrence) ? body.recurrence.slice() : (body.recurrence ? [String(body.recurrence)] : null))
+          : before.recurrence
+      };
+      /* 本地重複事件是「實例」語意；寫回快照要用母事件起止，
+         否則全天的 DTEND 會被 body 的 exclusive 日期再推後一天。 */
+      if (ev.sourceType === 'local' && ev.recurringEventId) {
+        afterEvent.start = updatedSeriesStart || String(ev.masterStart || ev.start || '');
+        afterEvent.end = updatedSeriesEnd || String(ev.masterEnd || ev.end || '');
+        afterEvent.allDay = /^\d{4}-\d{2}-\d{2}$/.test(afterEvent.start);
+      }
+      const localAfter = ev.sourceType === 'local' ? [localEventSnapshot(afterEvent, uid, afterEvent.recurrence)] : null;
+      const action = {
+        key: eventActionKey(ev, targetId),
+        label: actionLabel('更新', ev),
+        before: localBefore,
+        after: localAfter,
+        run: async () => {
+          if (ev.sourceType === 'local') return restoreLocalSnapshot(localBefore, localAfter);
+          return assertApiOk(await API.update({
+            calendarId,
+            accountId: ev.accountId,
+            eventId: targetId,
+            patch: eventBody(before, {
+              includeRecurrence: !ev.recurringEventId,
+              includeReminders: !ev.recurringEventId || Boolean(before.reminders)
+            })
+          }), T.saveFailed ? T.saveFailed('') : '');
+        }
+      };
       pushUndo(action);
-      setReceiptStatus('updatedReceipt', action, String((body && body.summary) || before.title || T.untitledEvent || ''));
+      setReceiptStatus('updatedReceipt', action, title);
     } catch (err) {
       setStatus('saveFailed', String(err.message || err));
     }
   }
 
-  async function doDelete(ev) {
+  async function doDelete(ev, deleteScope = 'series') {
     try {
       const calendarId = ev.key || ev.calendarId;
-      const targetId = ev.recurringEventId || ev.id;
-      const before = ev.recurringEventId
-        ? await API.getOne({ calendarId, accountId: ev.accountId, eventId: ev.recurringEventId })
-        : ev;
-      assertApiOk(await API.remove({ calendarId, accountId: ev.accountId, eventId: targetId }), T.deleteFailed ? T.deleteFailed('') : '');
+      const targetId = ev.id;
+      const deleteId = resolveMutationEventId(ev, deleteScope, targetId, 'series');
+      const uid = ev.uid || String(ev.recurringEventId || '').split('::')[0];
+      const originalRecurrence = Array.isArray(ev.recurrence)
+        ? ev.recurrence.slice()
+        : (ev.recurrence ? [String(ev.recurrence)] : []);
+      const title = String(ev.title || T.untitledEvent || '');
+      if (ev.sourceType === 'local' && ev.recurringEventId && deleteScope === 'future') {
+        const split = truncateLocalSeries(ev, ev.start);
+        assertApiOk(await window.api.local.split({
+          masterUid: uid,
+          masterRecurrence: split.oldRecurrence,
+          cut: ev.start
+        }), T.deleteFailed ? T.deleteFailed('') : '');
+        API.clearRangeCache();
+        await refreshEvents();
+        const before = [localMasterSnapshot(ev, uid, originalRecurrence)];
+        const after = [localMasterSnapshot(ev, uid, split.oldRecurrence)];
+        const action = {
+          key: eventActionKey(ev, targetId),
+          label: actionLabel('刪除', ev),
+          before,
+          after,
+          run: async () => restoreLocalSnapshot(before, after)
+        };
+        pushUndo(action);
+        setReceiptStatus('deletedReceipt', action, title);
+        return;
+      }
+      if (ev.sourceType === 'local' && ev.recurringEventId && deleteScope === 'instance') {
+        const original = [localMasterSnapshot(ev, uid, originalRecurrence)];
+        const exdateRecurrence = recurrenceWithExdate(ev);
+        assertApiOk(await window.api.local.save({
+          eventId: 'ics:' + uid,
+          body: { recurrence: exdateRecurrence }
+        }), T.deleteFailed ? T.deleteFailed('') : '');
+        API.clearRangeCache();
+        await refreshEvents();
+        const after = [localMasterSnapshot(ev, uid, exdateRecurrence)];
+        const action = {
+          key: eventActionKey(ev, targetId),
+          label: actionLabel('刪除', ev),
+          before: original,
+          after,
+          run: async () => restoreLocalSnapshot(original, after)
+        };
+        pushUndo(action);
+        setReceiptStatus('deletedReceipt', action, title);
+        return;
+      }
+      const before = JSON.parse(JSON.stringify(ev));
+      assertApiOk(await API.remove({ calendarId, accountId: ev.accountId, eventId: deleteId }), T.deleteFailed ? T.deleteFailed('') : '');
       API.clearRangeCache();
       await refreshEvents();
-      const action = { key: `event:${calendarId}:${targetId}`, run: async () => assertApiOk(await API.create({ calendarId, accountId: ev.accountId, event: eventBody(before) }), T.createFailed ? T.createFailed('') : '') };
+      const action = {
+        key: eventActionKey(ev, targetId),
+        label: actionLabel('刪除', ev),
+        run: async () => assertApiOk(await API.create({
+          calendarId,
+          accountId: ev.accountId,
+          event: eventBody(before)
+        }), T.createFailed ? T.createFailed('') : '')
+      };
       pushUndo(action);
-      setReceiptStatus('deletedReceipt', action, String(before.title || ev.title || T.untitledEvent || ''));
+      setReceiptStatus('deletedReceipt', action, title);
     } catch (err) {
       setStatus('deleteFailed', String(err.message || err));
     }
   }
 
   async function handleEventDrop(payload, targetKey, options = {}) {
-    const ev = API.store.events.find((e) => e.id === payload.id);
+    const payloadKey = payload.key || payload.calendarId || '';
+    const ev = API.store.events.find((e) => e.id === payload.id && (!payloadKey || (e.key || e.calendarId) === payloadKey))
+      || API.store.events.find((e) => e.id === payload.id);
     if (!ev) return;
     if (options.copy) {
       const cal = (API.store.calendars || []).find((c) => (c.key || c.id) === (ev.key || ev.calendarId));
@@ -517,13 +1074,20 @@
     const calendarId = ev.key || ev.calendarId;
     const title = String(ev.title || T.untitledEvent || '');
     try {
+      if (options.copy && ev.recurringEventId) {
+        const answer = await window.CW.dialog.confirm(T.confirmCopyRecurring || '這是重複行程的一次，將複製為獨立單次行程。繼續？', {
+          okText: T.confirm || '確認',
+          cancelText: T.cancel || '取消'
+        });
+        if (!answer) return;
+      }
       if (options.copy) {
         const res = await copyEvent(ev, delta);
         API.clearRangeCache();
         await refreshEvents();
-        const ref = createdEventRef(res, calendarId, ev.accountId);
+        const ref = createdEventRef(res, calendarId, ev.accountId, ev.sourceType || API.store.sourceType);
         if (ref.eventId) {
-          const action = { key: `event:${ref.calendarId}:${ref.eventId}`, run: () => removeCreatedEvent(ref) };
+          const action = { key: eventActionKey(ref, ref.eventId), run: () => removeCreatedEvent(ref) };
           pushUndo(action);
           setReceiptStatus(ev.recurringEventId ? 'copyRecurringReceipt' : 'copyReceipt', action, title, targetKey);
         } else {
@@ -532,39 +1096,35 @@
         return;
       }
       if (ev.recurringEventId) {
-        const answer = await window.api.ui.confirm(T.confirmMoveInstance, {
+        const answer = await window.CW.dialog.confirm(T.confirmMoveInstance, {
           okText: T.confirm || '確認',
           cancelText: T.cancel || '取消'
         });
-        if (!answer.ok) return;
+        if (!answer) return;
         const moved = await moveSingleInstance(ev, delta);
         API.clearRangeCache();
         await refreshEvents();
-        const ref = createdEventRef(moved && moved.created, calendarId, ev.accountId);
-        if (ref.eventId) {
-          const action = {
-            key: `event:${calendarId}:${ev.recurringEventId}`,
-            run: async () => {
-              await removeCreatedEvent(ref);
-              assertApiOk(await API.update({
-                calendarId,
-                accountId: ev.accountId,
-                eventId: ev.recurringEventId,
-                patch: { recurrence: moved.originalRecurrence }
-              }), T.saveFailed ? T.saveFailed('') : '');
-            }
-          };
-          pushUndo(action);
-          setReceiptStatus('moveReceipt', action, title, targetKey);
-        } else {
-          setStatus('moveNoUndo', title, targetKey);
-        }
+        const action = {
+          key: eventActionKey(ev, ev.id),
+          run: async () => assertApiOk(await API.update({
+            calendarId,
+            accountId: ev.accountId,
+            eventId: ev.id,
+            patch: eventBody(moved.before, {
+              includeRecurrence: false,
+              includeReminders: Boolean(moved.before.reminders)
+            })
+          }), T.saveFailed ? T.saveFailed('') : '')
+        };
+        pushUndo(action);
+        setReceiptStatus('moveReceipt', action, title, targetKey);
         return;
       }
+      const beforeMove = JSON.parse(JSON.stringify(ev));
       await moveWholeEvent(ev, delta);
       API.clearRangeCache();
       await refreshEvents();
-      const action = { key: `event:${calendarId}:${ev.id}`, run: async () => assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: ev.id, patch: eventBody(ev) }), T.saveFailed ? T.saveFailed('') : '') };
+      const action = { key: eventActionKey(ev, ev.id), run: async () => assertApiOk(await API.update({ calendarId, accountId: ev.accountId, eventId: ev.id, patch: eventBody(beforeMove) }), T.saveFailed ? T.saveFailed('') : '') };
       pushUndo(action);
       setReceiptStatus('moveReceipt', action, title, targetKey);
     } catch (err) {
@@ -581,44 +1141,51 @@
       patch.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone(), date: null };
       patch.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone(), date: null };
     }
+    if (API.store.sourceType === 'local' || ev.sourceType === 'local') {
+      assertApiOk(await window.api.local.save({ eventId: ev.id, body: patch }), T.saveFailed ? T.saveFailed('') : '');
+      return;
+    }
     assertApiOk(await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.id, patch }), T.saveFailed ? T.saveFailed('') : '');
   }
 
   async function moveSingleInstance(ev, delta) {
-    const series = await API.getOne({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.recurringEventId });
-    const recurrence = Array.isArray(series.recurrence) ? series.recurrence.slice() : [];
-    const originalRecurrence = recurrence.slice();
+    const calendarId = ev.key || ev.calendarId;
+    const before = JSON.parse(JSON.stringify(ev));
     const base = DU.toDate(ev.start, ev.allDay);
-    const ymd = DU.ymd(base).replace(/-/g, '');
-    const exdate = ev.allDay
-      ? `EXDATE;VALUE=DATE:${ymd}`
-      : `EXDATE:${ymd}T${DU.hm(base).replace(':', '')}00`;
-    if (!recurrence.includes(exdate)) recurrence.push(exdate);
-    assertApiOk(await API.update({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, eventId: ev.recurringEventId, patch: { recurrence } }), T.saveFailed ? T.saveFailed('') : '');
-
-    const body = { summary: ev.title, location: ev.location, description: ev.description };
+    const patch = {};
     if (ev.allDay) {
-      body.start = { date: DU.ymd(DU.addDays(base, delta)) };
-      body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.end), delta)) };
+      patch.start = { date: DU.ymd(DU.addDays(base, delta)), dateTime: null, timeZone: null };
+      patch.end = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.end), delta)), dateTime: null, timeZone: null };
     } else {
-      body.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone() };
-      body.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone() };
+      patch.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone(), date: null };
+      patch.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone(), date: null };
     }
-    const created = assertApiOk(await API.create({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, event: body }), T.createFailed ? T.createFailed('') : '');
-    return { created, originalRecurrence };
+    /* 直接修改實例本身，讓 Google 建立單次例外；不再用 EXDATE + 新事件模擬。 */
+    assertApiOk(await API.update({
+      calendarId,
+      accountId: ev.accountId,
+      eventId: ev.id,
+      patch
+    }), T.saveFailed ? T.saveFailed('') : '');
+    return { before };
   }
 
   async function copyEvent(ev, delta) {
-    const body = { summary: ev.title, location: ev.location, description: ev.description };
-    if (ev.reminders) body.reminders = ev.reminders;
-    if (ev.allDay) {
-      body.start = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.start), delta)), dateTime: null, timeZone: null };
-      body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(ev.end), delta)), dateTime: null, timeZone: null };
+    /* Deep-copy the source before building the new payload: drag-copy must never mutate the parent event. */
+    const src = JSON.parse(JSON.stringify(ev));
+    const body = { summary: src.title, location: src.location, description: src.description };
+    if (src.reminders) body.reminders = JSON.parse(JSON.stringify(src.reminders));
+    if (src.allDay) {
+      body.start = { date: DU.ymd(DU.addDays(DU.parseYmd(src.start), delta)), dateTime: null, timeZone: null };
+      body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(src.end), delta)), dateTime: null, timeZone: null };
     } else {
-      body.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.start), delta)), timeZone: DU.localTimeZone(), date: null };
-      body.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(ev.end), delta)), timeZone: DU.localTimeZone(), date: null };
+      body.start = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(src.start), delta)), timeZone: DU.localTimeZone(), date: null };
+      body.end = { dateTime: DU.toGoogleDateTime(DU.addDays(new Date(src.end), delta)), timeZone: DU.localTimeZone(), date: null };
     }
-    return assertApiOk(await API.create({ calendarId: ev.key || ev.calendarId, accountId: ev.accountId, event: body }), T.createFailed ? T.createFailed('') : '');
+    if (API.store.sourceType === 'local' || src.sourceType === 'local') {
+      return assertApiOk(await window.api.local.save({ body }), T.createFailed ? T.createFailed('') : '');
+    }
+    return assertApiOk(await API.create({ calendarId: src.key || src.calendarId, accountId: src.accountId, event: body }), T.createFailed ? T.createFailed('') : '');
   }
 
   function handleMore(rest) {
@@ -626,7 +1193,7 @@
       const s = DU.toDate(e.start, e.allDay);
       return `· ${e.allDay ? T.allDay : DU.hm(s)} ${e.title}`;
     }).join('\n');
-    window.api.ui.alert(T.moreEventsAlert(rest.length, names), {
+    window.CW.dialog.alert(T.moreEventsAlert(rest.length, names), {
       okText: T.close || '關閉'
     }).catch(() => {});
   }
@@ -650,7 +1217,7 @@
     els.searchResults.innerHTML = `<div class="sr-empty">${T.searching}</div>`;
 
     if (!API.store.connected) {
-      els.searchResults.innerHTML = `<div class="sr-empty">${T.notConnectedGoogle}</div>`;
+      els.searchResults.innerHTML = `<div class="sr-empty">${escapeHtml(String(T[noSourceStatusKey()] || T.notConnectedGoogle))}</div>`;
       return;
     }
 
@@ -1268,7 +1835,7 @@
             API.store.calendars = [];
             API.store.events = [];
             render();
-            setStatus('statusNotConnected');
+            setStatus(noSourceStatusKey());
             return;
           }
           await API.loadCalendars();
@@ -1285,7 +1852,7 @@
       await refreshEvents();
     } else {
       render();
-      setStatus('statusNotConnected');
+      setStatus(noSourceStatusKey());
     }
   }
 

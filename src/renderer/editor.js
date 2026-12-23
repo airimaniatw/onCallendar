@@ -12,6 +12,45 @@ window.CW.editor = (function () {
 
   const WEEK_KEYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const alertTimeText = (mins) => `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+  function eventStartMoment(v) {
+    const date = String((v && v.startDate) || '').slice(0, 10);
+    const time = v && !v.allDay ? String(v.startTime || '09:00') : '00:00';
+    const d = new Date(`${date}T${time}:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  function defaultAlert() {
+    return { count: 1, unit: 'day', time: '09:00', draft: true };
+  }
+  function blankAlert() {
+    return { count: 1, unit: 'day', time: '09:00', draft: false };
+  }
+  function alertFromMinutes(minutes, v) {
+    const start = eventStartMoment(v);
+    const total = Math.max(0, Number(minutes) || 0);
+    if (!start) return { count: 0, unit: 'day', time: '09:00', draft: false };
+    const at = new Date(start.getTime() - total * 60000);
+    let count = Math.floor(total / 1440);
+    let unit = 'day';
+    if (count >= 7 && count % 7 === 0) {
+      count /= 7;
+      unit = 'week';
+    }
+    return { count, unit, time: alertTimeText(at.getHours() * 60 + at.getMinutes()), draft: false };
+  }
+  function alertToMinutes(alert, v) {
+    const start = eventStartMoment(v);
+    if (!start || !alert || alert.draft) return null;
+    const count = Math.max(0, Number(alert.count) || 0);
+    const days = alert.unit === 'week' ? 7 : 1;
+    const at = new Date(start);
+    at.setDate(at.getDate() - count * days);
+    const parts = String(alert.time || '09:00').split(':').map(Number);
+    at.setHours(Number.isFinite(parts[0]) ? parts[0] : 0, Number.isFinite(parts[1]) ? parts[1] : 0, 0, 0);
+    return Math.max(0, Math.round((start.getTime() - at.getTime()) / 60000));
+  }
+
   function h(tag, attrs, ...children) {
     const e = document.createElement(tag);
     if (attrs) {
@@ -36,11 +75,139 @@ window.CW.editor = (function () {
     return e;
   }
 
+  /* 內建深色 Modal：取代 Windows 原生 confirm/alert，避免白框與焦點跳動 */
+  const dialog = (function () {
+    let active = null;
+    function close(value) {
+      if (!active) return;
+      const current = active;
+      active = null;
+      document.removeEventListener('keydown', current.onKey, true);
+      current.mask.remove();
+      current.resolve(value);
+      try { current.previous && current.previous.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
+    function open(message, opts = {}) {
+      if (active) close(false);
+      return new Promise((resolve) => {
+        const card = h('div', { class: 'modal confirm-box' });
+        card.appendChild(h('div', { class: 'confirm-text', text: message }));
+        const actions = h('div', { class: 'modal-actions' });
+        const btnNo = opts.alert ? null : h('button', {
+          class: 'btn', type: 'button', text: opts.cancelText || T.cancel || '取消'
+        });
+        const btnYes = h('button', {
+          class: 'btn primary', type: 'button', text: opts.okText || T.confirm || '確定'
+        });
+        if (btnNo) actions.appendChild(btnNo);
+        actions.appendChild(btnYes);
+        card.appendChild(actions);
+        const mask = h('div', { class: 'modal-mask confirm-mask' }, card);
+        const previous = document.activeElement;
+        document.body.appendChild(mask);
+        ICONS.hydrate(mask);
+        const onKey = (e) => {
+          if (e.key === 'Escape' || e.key === 'Esc') {
+            if (document.querySelector('.popover')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            close(false);
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            close(true);
+          }
+        };
+        if (btnNo) btnNo.addEventListener('click', () => close(false));
+        btnYes.addEventListener('click', () => close(true));
+        mask.addEventListener('mousedown', (e) => {
+          if (e.target === mask) close(false);
+        });
+        document.addEventListener('keydown', onKey, true);
+        active = { mask, onKey, resolve, previous };
+        setTimeout(() => btnYes.focus(), 20);
+      });
+    }
+    /* 多選項 Modal：用於「僅此行程 / 此及後續 / 全部行程」這類範圍詢問。
+       回傳被點選的 value；按取消或 Esc 回傳 null。 */
+    function choose(message, opts = {}) {
+      if (active) close(false);
+      return new Promise((resolve) => {
+        const card = h('div', { class: 'modal confirm-box' });
+        card.appendChild(h('div', { class: 'confirm-text', text: message }));
+        const actions = h('div', { class: 'modal-actions' });
+        const options = Array.isArray(opts.options) ? opts.options : [];
+        const previous = document.activeElement;
+        let settled = false;
+        let mask = null;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          active = null;
+          document.removeEventListener('keydown', onKey, true);
+          if (mask) mask.remove();
+          resolve(value);
+          try { previous && previous.focus({ preventScroll: true }); } catch { /* ignore */ }
+        };
+        const onKey = (e) => {
+          if (e.key === 'Escape' || e.key === 'Esc') {
+            if (document.querySelector('.popover')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            finish(null);
+          } else if (e.key === 'Enter') {
+            const primary = options.find((o) => o.primary && !o.disabled);
+            if (primary) {
+              e.preventDefault();
+              finish(primary.value);
+            }
+          }
+        };
+        options.forEach((opt) => {
+          const btn = h('button', {
+            class: 'btn' + (opt.primary ? ' primary' : ''),
+            type: 'button',
+            text: opt.label || '',
+            title: opt.hint || ''
+          });
+          if (opt.disabled) btn.disabled = true;
+          btn.addEventListener('click', () => {
+            if (!opt.disabled) finish(opt.value);
+          });
+          actions.appendChild(btn);
+        });
+        const btnCancel = h('button', { class: 'btn', type: 'button', text: opts.cancelText || T.cancel || '取消' });
+        btnCancel.addEventListener('click', () => finish(null));
+        actions.appendChild(btnCancel);
+        card.appendChild(actions);
+        mask = h('div', { class: 'modal-mask confirm-mask' }, card);
+        document.body.appendChild(mask);
+        ICONS.hydrate(mask);
+        document.addEventListener('keydown', onKey, true);
+        active = { mask, onKey, resolve: finish, previous };
+        const primaryBtn = [...actions.querySelectorAll('button')].find((b) => b.classList.contains('primary') && !b.disabled);
+        setTimeout(() => (primaryBtn || btnCancel).focus(), 20);
+      });
+    }
+
+    return {
+      confirm: (message, opts = {}) => open(message, opts).then((ok) => Boolean(ok)),
+      alert: (message, opts = {}) => open(message, { ...opts, alert: true }).then(() => undefined),
+      choose,
+      close: () => close(false)
+    };
+  })();
+  window.CW.dialog = dialog;
+
   let modalOpen = false;
   let escHandler = null;
+  let modalCleanup = null;
 
   function closeModal() {
     PK.closeAll();
+    if (modalCleanup) {
+      modalCleanup();
+      modalCleanup = null;
+    }
     if (escHandler) {
       document.removeEventListener('keydown', escHandler, true);
       escHandler = null;
@@ -85,39 +252,9 @@ window.CW.editor = (function () {
     return { mask, modal };
   }
 
-  /* 自繪確認框：取代 Windows 原生白色 confirm，維持深色主題 */
+  /* 自繪確認框：統一走內建 Modal，維持深色主題 */
   function askConfirm(message, okText) {
-    return new Promise((resolve) => {
-      const card = h('div', { class: 'modal confirm-box' });
-      card.appendChild(h('div', { class: 'confirm-text', text: message }));
-      const actions = h('div', { class: 'modal-actions' });
-      const btnNo = h('button', { class: 'btn', type: 'button', text: T.cancel || '取消' });
-      const btnYes = h('button', { class: 'btn primary', type: 'button', text: okText || '確定' });
-      actions.appendChild(btnNo);
-      actions.appendChild(btnYes);
-      card.appendChild(actions);
-      const mask = h('div', { class: 'modal-mask confirm-mask' }, card);
-      document.body.appendChild(mask);
-      ICONS.hydrate(mask);
-
-      let settled = false;
-      const done = (v) => {
-        if (settled) return;
-        settled = true;
-        document.removeEventListener('keydown', onKey, true);
-        mask.remove();
-        resolve(v);
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
-        else if (e.key === 'Enter') { e.preventDefault(); done(true); }
-      };
-      btnNo.addEventListener('click', () => done(false));
-      btnYes.addEventListener('click', () => done(true));
-      mask.addEventListener('mousedown', (e) => { if (e.target === mask) done(false); });
-      document.addEventListener('keydown', onKey, true);
-      setTimeout(() => btnYes.focus(), 20);
-    });
+    return window.CW.dialog.confirm(message, { okText: okText || T.confirm || '確定' });
   }
 
   function field(label, control, extra, cls) {
@@ -133,7 +270,15 @@ window.CW.editor = (function () {
     const chev = h('span', { class: 'chev' });
     chev.innerHTML = ICONS.svg(opts.icon || 'chevron-down', 'sm');
     b.appendChild(chev);
-    b.addEventListener('click', onClick);
+    if (opts.title) b.title = opts.title;
+    if (opts.disabled) {
+      b.disabled = true;
+      b.classList.add('is-disabled');
+    }
+    b.addEventListener('click', (e) => {
+      if (opts.disabled) { e.preventDefault(); return; }
+      onClick(e);
+    });
     if (opts.flex) b.style.flex = opts.flex;
     return b;
   }
@@ -166,6 +311,7 @@ window.CW.editor = (function () {
     const defaultCal = writableCals[0] || null;
 
     const evEndYmd = ev && ev.end ? String(ev.end).slice(0, 10) : '';
+    const repeat = ev ? P.parseRRule(ev.recurrence) : null;
     const state = {
       title: ev ? ev.title : '',
       allDay: ev ? ev.allDay : Boolean(d.allDay),
@@ -178,22 +324,31 @@ window.CW.editor = (function () {
       location: ev ? ev.location : '',
       description: ev ? ev.description : '',
       calendarId: ev ? (ev.key || ev.calendarId) : (defaultCal ? (defaultCal.key || defaultCal.id) : ''),
-      freq: 'none',
-      interval: 1,
-      byDay: [],
-      nth: 1,
-      weekday: 'MO',
-      byMonth: Number(String(ev ? ev.start : (d.startDate || DU.ymd(new Date()))).slice(5, 7)) || 1,
-      byMonthDay: Number(String(ev ? ev.start : (d.startDate || DU.ymd(new Date()))).slice(8, 10)) || 1,
-      endType: 'never',
-      count: 10,
-      until: '',
+      freq: repeat ? repeat.freq : 'none',
+      interval: repeat ? repeat.interval : 1,
+      byDay: repeat ? repeat.byDay.slice() : [],
+      nth: repeat ? repeat.nth : 1,
+      weekday: repeat ? repeat.weekday : 'MO',
+      byMonth: repeat && repeat.byMonth > 0
+        ? repeat.byMonth
+        : (Number(String(ev ? ev.start : (d.startDate || DU.ymd(new Date()))).slice(5, 7)) || 1),
+      byMonthDay: repeat && repeat.byMonthDay > 0
+        ? repeat.byMonthDay
+        : (Number(String(ev ? ev.start : (d.startDate || DU.ymd(new Date()))).slice(8, 10)) || 1),
+      endType: repeat ? repeat.endType : 'never',
+      count: repeat ? repeat.count : 10,
+      until: repeat ? repeat.until : '',
+      customFreq: repeat ? repeat.customFreq : 'WEEKLY',
+      recurrence: ev && ev.recurrence
+        ? (Array.isArray(ev.recurrence) ? ev.recurrence.slice() : [String(ev.recurrence)])
+        : null,
+      repeatRemoved: false,
       reminders: ev && ev.reminders && Array.isArray(ev.reminders.overrides)
-        ? (ev.reminders.overrides.length
-          ? ev.reminders.overrides.map((o) => (o.minutes === null || o.minutes === undefined ? null : Number(o.minutes)))
-          : (ev.reminders.useDefault === false ? [null] : [10]))
-        : [loadReminderDefault()]
+        ? ev.reminders.overrides.map((o) => alertFromMinutes(o.minutes, ev))
+        : []
     };
+    /* 既有事件若沿用 Google 預設提醒，未動過就維持 useDefault；新建事件則預設不提醒 */
+    state.remindersTouched = !ev || Boolean(ev.reminders && ev.reminders.useDefault === false);
 
     const forcedReadOnly = Boolean(opts.readOnly);
     let readOnly = forcedReadOnly;
@@ -214,7 +369,7 @@ window.CW.editor = (function () {
     const titleInput = h('input', {
       type: 'text',
       class: 'ed-title',
-      placeholder: T.titlePlaceholder || '標題'
+      placeholder: mode === 'create' ? "Airi's birthday" : (T.titlePlaceholder || '標題')
     });
     titleInput.value = state.title;
 
@@ -265,6 +420,7 @@ window.CW.editor = (function () {
 
     const setTimeDisabled = (field, off) => {
       field.el.classList.toggle('is-off', off);
+      field.el.setAttribute('aria-disabled', off ? 'true' : 'false');
       field.el.querySelectorAll('input,button').forEach((x) => { x.disabled = off; });
     };
     const syncAllDay = () => {
@@ -306,8 +462,15 @@ window.CW.editor = (function () {
     noteInput.value = state.description || '';
 
     /* 行事曆 */
+    const initialCal = calendars.find((c) => (c.key || c.id) === state.calendarId)
+      || writableCals[0]
+      || { name: T.noWritableCalendar || '' };
+    const localOnly = calendars.length === 1 && Boolean(calendars[0].local);
+    const localMainName = (file) => String(file || '').trim().split(/[\\/]/).pop() || String(file || '').trim();
+    const calText = localOnly ? (localMainName(initialCal.title) || calLabel(initialCal)) : calLabel(initialCal);
+    const calTip = localOnly ? String(initialCal.title || '') : '';
     const calBtn = fakeBtn(
-      calLabel(calendars.find((c) => (c.key || c.id) === state.calendarId) || writableCals[0] || { name: T.noWritableCalendar || '無可寫入行事曆' }),
+      calText,
       () => {
         const pickable = mode === 'create' ? writableCals : calendars;
         if (!pickable.length) {
@@ -329,13 +492,41 @@ window.CW.editor = (function () {
     );
 
     /* 重複：直接內嵌在表單裡展開，不再彈次級選單 */
+    calBtn.disabled = localOnly;
+    calBtn.classList.toggle('is-disabled', localOnly);
+    calBtn.title = calTip;
+    const calSlot = h('div', { class: 'ed-cal-slot' + (localOnly ? ' is-disabled' : ''), title: calTip }, calBtn);
     const REP_KEYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
     const repLabels = () => T.repWeekdays || ['日', '一', '二', '三', '四', '五', '六'];
+    const repShortLabels = () => T.repWeekdaysShort || repLabels();
+    /* 每月第 N 個星期幾：英文版依 Monday..Sunday 排列，繁中版維持原順序 */
+    const nthKeys = () => (document.documentElement.lang === 'en'
+      ? ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
+      : REP_KEYS.slice());
+    const repLongLabels = () => T.repWeekdaysLong || repLabels();
+    if (!state.byDay.length && (state.freq === 'weekly'
+      || (state.freq === 'custom' && state.customFreq === 'WEEKLY'))) {
+      const start = new Date(`${state.startDate}T00:00:00`);
+      if (!Number.isNaN(start.getTime())) state.byDay = [REP_KEYS[start.getDay()]];
+    }
+    if (!state.byDay.length && state.freq === 'weekdays') {
+      state.byDay = ['MO', 'TU', 'WE', 'TH', 'FR'];
+    }
     const UNIT_OF_FREQ = {
       daily: T.unitDay || '天', weekly: T.unitWeek || '週', weekdays: T.unitWeek || '週',
       monthly: T.unitMonth || '月', monthlyNth: T.unitMonth || '月', monthlyLast: T.unitMonth || '月', yearly: T.unitYear || '年'
     };
     const UNIT_TO_FREQ = { 天: 'DAILY', 週: 'WEEKLY', 月: 'MONTHLY', 年: 'YEARLY' };
+    const UNIT_BY_CODE = { DAILY: T.unitDay, WEEKLY: T.unitWeek, MONTHLY: T.unitMonth, YEARLY: T.unitYear };
+    const unitCodeOf = (u) => {
+      const map = {
+        [T.unitDay || '天']: 'DAILY',
+        [T.unitWeek || '週']: 'WEEKLY',
+        [T.unitMonth || '月']: 'MONTHLY',
+        [T.unitYear || '年']: 'YEARLY'
+      };
+      return map[u] || 'WEEKLY';
+    };
 
     const repWrap = h('div', { class: 'ed-repeat' });
 
@@ -352,9 +543,21 @@ window.CW.editor = (function () {
       o.textContent = t;
       repType.appendChild(o);
     });
-    const initialRepeatFreq = state.freq && state.freq !== 'none' ? state.freq : 'daily';
+    /* 既有事件若帶 INTERVAL，改用「自訂」呈現，否則間隔值會被藏在停用欄位裡。 */
+    const hasCustomEnd = Boolean(repeat && (repeat.endType === 'count' || repeat.endType === 'until'));
+    const customRule = state.freq === 'custom'
+      || (state.freq !== 'none'
+        && (Number(state.interval) > 1 || hasCustomEnd)
+        && ['daily', 'weekly', 'weekdays', 'monthly', 'yearly'].includes(state.freq));
+    const initialRepeatFreq = customRule
+      ? 'custom'
+      : (state.freq && state.freq !== 'none' ? state.freq : 'daily');
     let lastRepeatFreq = initialRepeatFreq;
     repType.value = initialRepeatFreq;
+
+    /* 自訂頻率草稿：切到其他頻率再切回「自訂」時，保留原本的間隔／單位／星期，
+       避免「3 天 → 每年 → 自訂」被誤寫成「3 年」，也避免每週多選被重置成開始日的單一星期。 */
+    let customDraft = null;
 
     const repNone = document.createElement('input');
     repNone.type = 'checkbox';
@@ -378,10 +581,12 @@ window.CW.editor = (function () {
       o.textContent = u;
       repUnit.appendChild(o);
     });
-    repUnit.value = UNIT_OF_FREQ[state.freq] || T.unitWeek || '週';
+    repUnit.value = state.freq === 'custom'
+      ? (UNIT_BY_CODE[state.customFreq] || UNIT_OF_FREQ.weekly)
+      : (UNIT_OF_FREQ[state.freq] || UNIT_OF_FREQ.weekly);
 
     const repChips = h('div', { class: 'rep-chips' });
-    repLabels().forEach((lb, i) => {
+    repShortLabels().forEach((lb, i) => {
       const k = REP_KEYS[i];
       const b = h('button', { class: 'wchip' + (state.byDay.includes(k) ? ' on' : ''), type: 'button', text: lb });
       b.addEventListener('click', () => {
@@ -389,6 +594,7 @@ window.CW.editor = (function () {
         byDayTouched = true;
         if (state.byDay.includes(k)) state.byDay = state.byDay.filter((x) => x !== k);
         else state.byDay.push(k);
+        if (customDraft) customDraft.byDay = state.byDay.slice();
         b.classList.toggle('on', state.byDay.includes(k));
         statusErr = '';
         markDirty();
@@ -406,11 +612,12 @@ window.CW.editor = (function () {
       repNth.appendChild(o);
     });
     const repWd = document.createElement('select');
-    repLabels().forEach((lb, i) => {
+    const longLabels = repLongLabels();
+    nthKeys().forEach((key) => {
       const o = document.createElement('option');
-      o.value = REP_KEYS[i];
-      o.textContent = `${T.weekdayPrefix ?? '\u661f\u671f'}${lb}`;
-      o.selected = state.weekday === REP_KEYS[i];
+      o.value = key;
+      o.textContent = longLabels[REP_KEYS.indexOf(key)] || key;
+      o.selected = state.weekday === key;
       repWd.appendChild(o);
     });
     repNth.addEventListener('change', () => {
@@ -562,43 +769,45 @@ window.CW.editor = (function () {
     }
     function describeRule() {
       const d = state.startDate || '';
-      const timeText = state.allDay ? (T.allDay || '全天') : `${state.startTime}–${state.endTime}`;
-      if (state.freq === 'none') return T.singleEvent ? T.singleEvent(d, timeText) : `單次 · ${d} ${timeText}`;
       const t = state.freq;
-      const step = Math.max(1, Number(state.interval) || 1);
-      const custom = state.customFreq || 'WEEKLY';
-      const dayNames = state.byDay.length
-        ? state.byDay.map((k) => repLabels()[REP_KEYS.indexOf(k)]).join('、')
-        : (repLabels()[new Date(`${d}T00:00:00`).getDay()] || '');
+      if (t === 'none') return T.neverRepeat || '不重複';
+      const step = Math.max(1, Number(repNum.value) || 1);
+      const custom = state.customFreq || UNIT_TO_FREQ[repUnit.value] || 'WEEKLY';
+      const longLabels = repLongLabels();
+      const byDay = state.byDay.length ? state.byDay.slice() : [REP_KEYS[new Date(`${d}T00:00:00`).getDay()]];
+      const dayNames = byDay.map((k) => longLabels[REP_KEYS.indexOf(k)]).join(T.listSeparator || '、');
+      const nth = Math.max(1, Math.min(5, Number(state.nth) || 1));
+      const weekday = longLabels[REP_KEYS.indexOf(state.weekday)] || '';
+      const every = (unit) => (T.repeatEveryN ? T.repeatEveryN(step, unit) : `每 ${step} ${unit}`);
       let head = '';
-      if (t === 'daily' || (t === 'custom' && custom === 'DAILY')) head = T.everyNDays ? T.everyNDays(step) : `每 ${step} 天`;
-      else if (t === 'weekly' || (t === 'custom' && custom === 'WEEKLY')) head = T.everyNWeeks ? T.everyNWeeks(step, dayNames) : `每 ${step} 週（${dayNames}）`;
-      else if (t === 'weekdays') head = T.weekdaysRange ? T.weekdaysRange(step) : `每 ${step} 週 · 週一至週五`;
-      else if (t === 'monthly' || (t === 'custom' && custom === 'MONTHLY')) head = T.monthlyDay ? T.monthlyDay(step, Number(d.slice(8, 10))) : `每 ${step} 個月 · ${Number(d.slice(8, 10))} 日`;
-      else if (t === 'monthlyNth') head = T.monthlyNthDay ? T.monthlyNthDay(step, state.nth, repLabels()[REP_KEYS.indexOf(state.weekday)]) : `每 ${step} 個月 · 第 ${state.nth} 個星期${repLabels()[REP_KEYS.indexOf(state.weekday)]}`;
-      else if (t === 'monthlyLast') head = T.monthlyLastDay ? T.monthlyLastDay(step, repLabels()[REP_KEYS.indexOf(state.weekday)]) : `每 ${step} 個月 · 最後一個星期${repLabels()[REP_KEYS.indexOf(state.weekday)]}`;
-      else if (t === 'yearly' || (t === 'custom' && custom === 'YEARLY')) head = T.everyNYears ? T.everyNYears(step, Number(d.slice(5, 7)), Number(d.slice(8, 10))) : `每 ${step} 年 · ${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日`;
-      let tail = T.repeatOngoing || '持續重複';
-      if (state.endType === 'count') {
+      if (t === 'daily') head = step > 1 ? every(T.unitDay || '天') : (T.repeatDaily || '每天');
+      else if (t === 'weekly') head = `${step > 1 ? every(T.unitWeek || '週') : (T.repeatWeekly || '每週')} · ${dayNames}`;
+      else if (t === 'weekdays') head = step > 1 ? `${every(T.unitWeek || '週')} · ${T.repeatWeekdays || '週一至週五'}` : (T.repeatWeekdays || '週一至週五');
+      else if (t === 'monthly') head = `${step > 1 ? every(T.unitMonth || '個月') : (T.repeatMonthly || '每月')} · ${Number(d.slice(8, 10))} ${T.unitDay || '天'}`;
+      else if (t === 'monthlyNth') head = `${step > 1 ? every(T.unitMonth || '個月') : (T.repeatMonthly || '每月')} · ${T.nthOne ? T.nthOne(nth) : `第 ${nth} 個`} ${weekday}`;
+      else if (t === 'monthlyLast') head = `${step > 1 ? every(T.unitMonth || '個月') : (T.repeatMonthly || '每月')} · ${T.nthLast || '最後一個'} ${weekday}`;
+      else if (t === 'yearly') head = `${step > 1 ? every(T.unitYear || '年') : (T.repeatYearly || '每年')} · ${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+      else if (t === 'custom') head = every(repUnit.value);
+      if (state.endType === 'count' && Number(state.count) > 0) {
         const n = Math.max(1, Number(state.count) || 1);
-        const list = ruleDays().slice(0, n);
-        const last = list[list.length - 1];
-        tail = last ? (T.repeatCountEnd ? T.repeatCountEnd(n, DU.ymd(last)) : `共 ${n} 次 · 預計結束 ${DU.ymd(last)}`) : (T.repeatCountOnly ? T.repeatCountOnly(n) : `共 ${n} 次`);
-      } else if (state.endType === 'until') {
-        if (state.until) {
-          tail = T.repeatUntilCount ? T.repeatUntilCount(state.until, ruleDays().length) : `至 ${state.until} · 預計 ${ruleDays().length} 次`;
-        } else {
-          tail = T.noEndDate || '尚未選擇結束日期';
-        }
+        head += `${T.listSeparator || '、'}${T.repeatCountOnly ? T.repeatCountOnly(n) : `共 ${n} 次`}`;
+      } else if (state.endType === 'until' && state.until) {
+        head += `${T.listSeparator || '、'}${T.until || '至'} ${state.until}`;
       }
-      return `${head} · ${tail}`;
+      if (repNone.checked) head += ` ${T.repeatNotEnabled || '(not enabled)'}`;
+      return head;
     }
     function syncCycleFromStart() {
       if (!state.startDate) return;
       const dt = new Date(`${state.startDate}T00:00:00`);
       if (Number.isNaN(dt.getTime())) return;
+      state.byMonth = dt.getMonth() + 1;
+      state.byMonthDay = dt.getDate();
       const t = repType.value;
-      if (!byDayTouched && (t === 'weekly' || t === 'custom')) {
+      if (!byDayTouched && t === 'weekly') {
+        state.byDay = [REP_KEYS[dt.getDay()]];
+        Array.from(repChips.children).forEach((b, i) => b.classList.toggle('on', i === dt.getDay()));
+      } else if (t === 'custom' && !state.byDay.length) {
         state.byDay = [REP_KEYS[dt.getDay()]];
         Array.from(repChips.children).forEach((b, i) => b.classList.toggle('on', i === dt.getDay()));
       }
@@ -613,6 +822,12 @@ window.CW.editor = (function () {
         repWd.value = state.weekday;
       }
     }
+    function lockRepeatForInstance() {
+      [repType, repNum, repUnit, repNever, repUntil, repCount, repNth, repWd]
+        .forEach((el) => { el.disabled = true; });
+      Array.from(repChips.children).forEach((b) => { b.disabled = true; });
+      repWrap.classList.add('is-instance-locked');
+    }
     function syncRep() {
       const t = repType.value || lastRepeatFreq;
       const off = repNone.checked;
@@ -622,36 +837,73 @@ window.CW.editor = (function () {
       repNum.disabled = off;
       repUnit.disabled = off || t !== 'custom';
 
-      const weeklyLike = t === 'weekly' || t === 'custom';
-      const nthLike = t === 'monthlyNth';
-      const lastLike = t === 'monthlyLast';
-      Array.from(repChips.children).forEach((b) => { b.disabled = off || !weeklyLike; });
-      repNth.disabled = off || !nthLike;
-      repWd.disabled = off || !(nthLike || lastLike);
-      repNth.classList.toggle('is-off', off || !nthLike);
-      repWd.classList.toggle('is-off', off || !(nthLike || lastLike));
-      if (t === 'custom') state.customFreq = UNIT_TO_FREQ[repUnit.value] || 'WEEKLY';
+      /* 頻率互斥：週→星期 chips；月第 N 個→nth+weekday；月最後一個→weekday；
+         自訂→間隔與結束方式，並依自訂單位決定 chips / nth 是否可用。
+         其餘（每天 / 每月同一天 / 每年）一律反灰，並清掉殘留高亮。 */
+      const customLike = !off && t === 'custom';
+      const customFreq = customLike ? unitCodeOf(repUnit.value) : '';
+      const weeklyLike = !off && (t === 'weekly' || (customLike && customFreq === 'WEEKLY'));
+      const nthLike = !off && (t === 'monthlyNth' || (customLike && customFreq === 'MONTHLY'));
+      const lastLike = !off && t === 'monthlyLast';
+      Array.from(repChips.children).forEach((b, i) => {
+        b.disabled = !weeklyLike;
+        b.classList.toggle('on', weeklyLike && state.byDay.includes(REP_KEYS[i]));
+      });
+      repNum.disabled = !customLike;
+      repUnit.disabled = !customLike;
+      repNth.disabled = !nthLike;
+      repWd.disabled = !(nthLike || lastLike);
+      repCustomBlock.classList.toggle('is-off', !customLike);
+      repEndBlock.classList.toggle('is-off', !customLike);
+      repNth.classList.toggle('is-off', !nthLike);
+      repWd.classList.toggle('is-off', !(nthLike || lastLike));
+      if (customLike) state.customFreq = customFreq;
 
       const type = off ? 'never' : (state.endType || 'never');
-      repNever.disabled = off;
-      repNever.checked = !off && type === 'never';
-      repUntil.disabled = off;
-      repCount.disabled = off;
-      repUntil.classList.toggle('is-off', off || type !== 'until');
-      repCount.classList.toggle('is-off', off || type !== 'count');
-      repCount.readOnly = !off && type !== 'count';
+      const endEditable = !off && (customLike || type !== 'never');
+      repNever.disabled = !endEditable;
+      repNever.checked = !endEditable || type === 'never';
+      repUntil.disabled = !endEditable;
+      repCount.disabled = !endEditable;
+      repUntil.classList.toggle('is-off', !endEditable || type !== 'until');
+      repCount.classList.toggle('is-off', !endEditable || type !== 'count');
+      repCount.readOnly = !endEditable || type !== 'count';
       repUntilVal.textContent = type === 'until' && state.until ? state.until : (T.chooseDate || '選擇日期');
       if (state.until && state.startDate && state.until < state.startDate) {
         state.until = state.startDate;
         repUntilVal.textContent = state.startDate;
       }
+      /* 本地重複行程允許改規則，儲存時再詢問套用範圍；
+         Google 單次例外無法改整串規則，維持鎖定。 */
+      if (isInstance && ev && ev.sourceType !== 'local') lockRepeatForInstance();
     }
 
     repType.addEventListener('change', () => {
       const t = repType.value;
+      const prev = lastRepeatFreq;
       lastRepeatFreq = t;
       repNone.checked = false;
-      if (UNIT_OF_FREQ[t]) repUnit.value = UNIT_OF_FREQ[t];
+      if (prev === 'custom' && t !== 'custom') {
+        customDraft = {
+          interval: Math.max(1, Math.min(99, Number(repNum.value) || 1)),
+          unit: repUnit.value,
+          byDay: state.byDay.slice()
+        };
+      }
+      if (t === 'custom') {
+        /* 沒有草稿時（例如從「每週」切到「自訂」）沿用目前間隔與已選星期，
+           不要用開始日期重置，否則會殘留單一「二」。 */
+        const draft = customDraft;
+        repNum.value = draft ? String(draft.interval) : String(Math.max(1, Number(state.interval) || 1));
+        repUnit.value = draft ? draft.unit : (repUnit.value || UNIT_OF_FREQ[prev] || T.unitWeek || '週');
+        state.byDay = (draft ? draft.byDay : state.byDay).slice();
+        state.customFreq = unitCodeOf(repUnit.value);
+        Array.from(repChips.children).forEach((b, i) => b.classList.toggle('on', state.byDay.includes(REP_KEYS[i])));
+      } else if (UNIT_OF_FREQ[t]) {
+        repUnit.value = UNIT_OF_FREQ[t];
+        repNum.value = '1';
+        state.interval = 1;
+      }
       syncCycleFromStart();
       markDirty();
       syncRep();
@@ -660,17 +912,26 @@ window.CW.editor = (function () {
 
     repNum.addEventListener('input', () => {
       state.interval = Math.max(1, Math.min(99, Number(repNum.value) || 1));
+      if (customDraft) customDraft.interval = state.interval;
       statusErr = '';
       markDirty();
       refreshStatus();
     });
     repUnit.addEventListener('change', () => {
-      state.customFreq = UNIT_TO_FREQ[repUnit.value] || 'WEEKLY';
+      state.customFreq = unitCodeOf(repUnit.value);
+      /* 自訂週期切到「週」且尚未選星期時，預設選開始日的星期，避免 chips 全暗。 */
+      if (state.customFreq === 'WEEKLY' && !state.byDay.length && state.startDate) {
+        const startDay = new Date(`${state.startDate}T00:00:00`);
+        if (!Number.isNaN(startDay.getTime())) state.byDay = [REP_KEYS[startDay.getDay()]];
+      }
+      if (customDraft) customDraft.unit = repUnit.value;
       statusErr = '';
       markDirty();
+      syncRep();
       refreshStatus();
     });
     repNone.addEventListener('change', () => {
+      state.repeatRemoved = Boolean(repNone.checked);
       if (repNone.checked) {
         state.freq = 'none';
       } else {
@@ -683,11 +944,10 @@ window.CW.editor = (function () {
       refreshStatus();
     });
 
-    repWrap.append(
-      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.repeat || '重複' }), repType, repNoneLab),
+    const repCustomBlock = h('div', { class: 'rep-custom-block' },
       h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.interval || '間隔' }), repNum, repUnit),
-      h('div', { class: 'rep-line rep-line-days' }, h('span', { class: 'rep-lbl', text: '' }), repChips),
-      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: '' }), repNthRow),
+      h('div', { class: 'rep-line rep-line-days' }, h('span', { class: 'rep-lbl', text: '' }), repChips));
+    const repEndBlock = h('div', { class: 'rep-end-block' },
       h('div', { class: 'rep-line rep-line-end' },
         h('span', { class: 'rep-lbl', text: T.ends }),
         repUntil,
@@ -695,64 +955,136 @@ window.CW.editor = (function () {
           repCount,
           h('span', { class: 'rep-txt', text: T.times }),
           repNeverLab)));
+    repWrap.append(
+      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.repeat || '重複' }), repType, repNoneLab),
+      repCustomBlock,
+      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: '' }), repNthRow),
+      repEndBlock);
     syncRep();
 
     /* 提醒：支援多筆新增與逐筆刪除（對齊 Google 日曆） */
     let dirty = false;
     const markDirty = () => { dirty = true; };
 
-    function loadReminderDefault() {
-      try {
-        const raw = localStorage.getItem('cw.reminderDefault');
-        if (raw === null) return 10;
-        if (raw === 'none') return null;
-        const n = Number(raw);
-        return Number.isFinite(n) && n >= 0 ? n : 10;
-      } catch {
-        return 10;
-      }
-    }
-    function saveReminderDefault(v) {
-      try {
-        localStorage.setItem('cw.reminderDefault', v === null ? 'none' : String(v));
-      } catch { /* ignore */ }
-    }
+    /* Alert：每列固定為 count + 單位 + before + time + [+]，按 [+] 由目前列向上新增 */
     const REMIND_LIMIT = 4;
+    const alertUnitOptions = () => [
+      ['day', T.unitDay || '天'],
+      ['week', T.unitWeek || '週']
+    ];
+    const alertTimeOptions = () => {
+      const out = [];
+      for (let mins = 0; mins < 1440; mins += 30) out.push(alertTimeText(mins));
+      return out;
+    };
+
     const remindBox = h('div', { class: 'ed-reminders' });
-    const renderReminders = () => {
-      remindBox.innerHTML = '';
-      state.reminders.forEach((minutes, idx) => {
-        const row = h('div', { class: 'remind-row' });
-        const btn = fakeBtn(PK.labelOfMinutes(minutes), () => {
-          PK.reminderPicker(btn, minutes, (v) => {
-            /* null 代表「不提醒」，0 代表「准时提醒」，两者不可混用 */
-            const next = (v === null || v === undefined) ? null : Number(v);
-            state.reminders[idx] = next;
-            saveReminderDefault(next);
-            markDirty();
-            renderReminders();
-          });
-        });
-        btn.classList.add('grow');
-        const del = iconBtn('x', T.delete || '刪除', () => {
-          state.reminders.splice(idx, 1);
-          markDirty();
-          renderReminders();
-        });
-        row.append(btn, del);
-        remindBox.appendChild(row);
+
+    const makeAlertRow = (alert, idx) => {
+      const row = h('div', { class: 'remind-row' + (alert.draft ? ' is-draft' : '') });
+
+      const count = document.createElement('input');
+      count.type = 'number';
+      count.min = '0';
+      count.max = '99';
+      count.className = 'remind-count';
+      count.value = String(alert.count ?? 1);
+      count.disabled = Boolean(alert.draft);
+      count.addEventListener('input', () => {
+        alert.count = Math.max(0, Math.min(99, Number(count.value) || 0));
+        count.value = String(alert.count);
+        state.remindersTouched = true;
+        markDirty();
+        refreshStatus();
       });
-      /* 按钮就是下一个提醒的位置：点击后新提醒出现在按钮处，按钮顺移到下一格 */
-      if (state.reminders.length < REMIND_LIMIT) {
-        const add = h('button', { class: 'btn ghost sm remind-add', type: 'button', text: T.addReminder || '+ 新增提醒' });
-        add.addEventListener('click', () => {
-          if (state.reminders.length >= REMIND_LIMIT) return;
-          state.reminders.push(loadReminderDefault());
-          markDirty();
-          renderReminders();
+
+      const unit = document.createElement('select');
+      unit.className = 'remind-unit';
+      alertUnitOptions().forEach(([value, label]) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        unit.appendChild(opt);
+      });
+      unit.value = alert.unit === 'week' ? 'week' : 'day';
+      unit.disabled = Boolean(alert.draft);
+      unit.addEventListener('change', () => {
+        alert.unit = unit.value === 'week' ? 'week' : 'day';
+        state.remindersTouched = true;
+        markDirty();
+        refreshStatus();
+      });
+
+      const before = h('span', { class: 'remind-before', text: T.alertBefore || '前' });
+
+      const time = document.createElement('select');
+      time.className = 'remind-time';
+      alertTimeOptions().forEach((value) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = value;
+        time.appendChild(opt);
+      });
+      time.value = alert.time || '09:00';
+      time.disabled = Boolean(alert.draft);
+      time.addEventListener('change', () => {
+        alert.time = time.value;
+        state.remindersTouched = true;
+        markDirty();
+        refreshStatus();
+      });
+
+      const add = h('button', {
+        class: 'icon-inline remind-icon remind-add',
+        type: 'button',
+        text: '+',
+        title: T.addReminder || '+ 新增提醒'
+      });
+      add.disabled = state.reminders.length >= REMIND_LIMIT;
+      add.addEventListener('click', () => {
+        if (state.reminders.length >= REMIND_LIMIT) return;
+        state.reminders[idx] = { ...alert, draft: false };
+        state.reminders.splice(idx, 0, blankAlert());
+        state.remindersTouched = true;
+        markDirty();
+        renderReminders();
+        refreshStatus();
+      });
+
+      const del = h('button', {
+        class: 'icon-inline remind-icon remind-del',
+        type: 'button',
+        text: '\u00d7',
+        title: T.delete || '刪除'
+      });
+      del.disabled = Boolean(alert.draft);
+      del.addEventListener('click', () => {
+        state.reminders.splice(idx, 1);
+        if (!state.reminders.length) state.reminders.push(defaultAlert());
+        state.remindersTouched = true;
+        markDirty();
+        renderReminders();
+        refreshStatus();
+      });
+
+      row.append(count, unit, before, time, add, del);
+      return row;
+    };
+
+    const syncAlertDisabled = () => {
+      const atLimit = state.reminders.length >= REMIND_LIMIT;
+      remindBox.querySelectorAll('.remind-row').forEach((row) => {
+        const isDraft = row.classList.contains('is-draft');
+        row.querySelectorAll('input, select, button').forEach((el) => {
+          el.disabled = el.classList.contains('remind-add') ? atLimit : isDraft;
         });
-        remindBox.appendChild(add);
-      }
+      });
+    };
+    const renderReminders = () => {
+      if (!state.reminders.length) state.reminders.push(defaultAlert());
+      remindBox.innerHTML = '';
+      state.reminders.forEach((alert, idx) => remindBox.appendChild(makeAlertRow(alert, idx)));
+      syncAlertDisabled();
     };
     renderReminders();
 
@@ -765,7 +1097,8 @@ window.CW.editor = (function () {
       endDate: state.endDate,
       endTime: state.endTime,
       location: String(state.location || '').trim(),
-      description: String(state.description || '').trim()
+      description: String(state.description || '').trim(),
+      reminders: state.reminders.map((a) => ({ count: a.count, unit: a.unit, time: a.time }))
     });
     const hasChanges = () => JSON.stringify({
       title: titleInput.value.trim(),
@@ -775,7 +1108,8 @@ window.CW.editor = (function () {
       endDate: state.endDate,
       endTime: state.endTime,
       location: locInput.value.trim(),
-      description: noteInput.value.trim()
+      description: noteInput.value.trim(),
+      reminders: state.reminders.map((a) => ({ count: a.count, unit: a.unit, time: a.time }))
     }) !== initialSnap;
 
     const statusEl = h('div', { class: 'ed-status' });
@@ -804,9 +1138,7 @@ window.CW.editor = (function () {
       if (readOnly) { setStatus(readOnlyReason(), false, true); return; }
       if (statusErr) { setStatus(statusErr, true, false); return; }
       if (statusNotice) { setStatus(statusNotice, false, true); return; }
-      /* 不重复时不显示任何提示文字 */
-      if (state.freq === 'none') { setStatus('', false, false); return; }
-      setStatus(describeRule(), false, true);
+      setStatus(`${T.repeatSummaryPrefix || 'Repeat: '}${describeRule()}`, false, true);
     }
 
     const pasteNoteBtn = h('button', {
@@ -821,12 +1153,26 @@ window.CW.editor = (function () {
       try {
         const data = await window.api.clipboard.read();
         let text = (data.text || '').trim();
+        let ocrFailure = '';
         if (!text && data.hasImage) {
           flashStatus(T.recognizingImage || '辨識圖片文字…');
           const ocr = await window.api.clipboard.ocr(data.imageDataUrl);
-          if (ocr && ocr.ok && ocr.text) text = String(ocr.text).trim();
+          if (ocr && ocr.ok && String(ocr.text || '').trim()) {
+            text = String(ocr.text).trim();
+          } else {
+            const rawReason = (ocr && (ocr.reason || ocr.error)) || 'OCR_EMPTY';
+            const codeMatch = String(rawReason).match(/^[A-Z][A-Z0-9_]*/);
+            ocrFailure = codeMatch ? codeMatch[0] : 'OCR_FAILED';
+            console.error('[clipboard] OCR failed', ocr);
+          }
         }
-        if (!text) { pasteNoteBtn.textContent = T.pasteFromClipboard || '從剪貼簿貼上'; flashStatus(T.clipboardEmpty || '剪貼簿沒有可用文字'); return; }
+        if (!text) {
+          pasteNoteBtn.textContent = T.pasteFromClipboard || '從剪貼簿貼上';
+          flashStatus(data.hasImage
+            ? (T.importOcrFail || '圖片辨識失敗，請直接貼上文字。') + '（' + (ocrFailure || 'NO_TEXT') + '）'
+            : (T.clipboardEmpty || '剪貼簿沒有可用文字'));
+          return;
+        }
         const r = P.parse(text);
         const filled = [];
         if (r.title && !titleInput.value.trim()) { titleInput.value = r.title; filled.push(T.title || '標題'); }
@@ -846,21 +1192,22 @@ window.CW.editor = (function () {
           ? (T.filledFields ? T.filledFields(filled.join(T.listSeparator || '、')) : '已帶入：' + filled.join('、') + '（原文已放入備註）')
           : T.noFieldsRecognized || '未辨識到行程欄位，原文已放入備註');
       } catch (err) {
-        flashStatus((T.loadFailedPrefix || '讀取失敗：') + String(err.message || err));
+        console.error('[clipboard] read failed', err);
+        flashStatus((T.loadFailedPrefix || '讀取失敗：') + 'CLIPBOARD_READ_FAILED');
       } finally {
         pasteNoteBtn.textContent = T.pasteFromClipboard || '從剪貼簿貼上';
       }
     });
 
-    const leftCol = h('div', { class: 'ed-col ed-left' },
+    const leftCol = h('div', { class: 'ed-col ed-left ed-form' },
       h('div', { class: 'ed-head-row' },
         titleInput,
-        h('div', { class: 'ed-cal-slot' }, calBtn)),
+        calSlot),
       h('div', { class: 'field field-inline' },
         h('label', { text: T.start || '開始' }),
         h('div', { class: 'ed-pair' }, startDateBtn, startTimeField.el)),
       h('div', { class: 'field field-inline' },
-        h('label', { text: T.ends || '結束' }),
+        h('label', { text: T.end || '結束' }),
         h('div', { class: 'ed-pair' }, endDateBtn, endTimeField.el)),
       h('div', { class: 'field field-inline field-allday' },
         h('label', { text: T.allDay || '全天' }),
@@ -868,10 +1215,7 @@ window.CW.editor = (function () {
       h('div', { class: 'field field-inline' },
         h('label', { text: T.location || '地點' }),
         h('div', { class: 'loc-row' }, locInput, mapBtn)),
-      h('div', { class: 'field ed-repeat-field' }, repWrap),
-      h('div', { class: 'field field-inline field-remind' },
-        h('label', { text: T.reminder || '提醒' }),
-        remindBox)
+      h('div', { class: 'field ed-repeat-field' }, repWrap)
     );
 
     /* 備註：固定高度不讓使用者拖拽縮放，內容溢出時用右側滾動條＋上/下頁與頂/底端按鈕 */
@@ -969,10 +1313,21 @@ window.CW.editor = (function () {
         h('div', { class: 'field-head' },
           h('label', { text: T.fieldNote || T.note || '備註' })),
         noteScroller),
-      isInstance ? h('div', { class: 'warn', text: T.recurringInstanceHint || '這是重複行程中的一次，儲存只修改這一次。' }) : null
+      h('div', { class: 'field field-inline field-remind' },
+        h('label', { text: T.reminder || '提醒' }),
+        remindBox),
+      isInstance ? h('div', {
+        class: 'warn',
+        text: ev.sourceType === 'local'
+          ? (T.localRecurringHint || '這是本地日曆的重複行程，儲存會修改整串重複規則。')
+          : (T.recurringInstanceHint || '這是重複行程中的一次，儲存只修改這一次。')
+      }) : null
     );
 
     const body = h('div', { class: 'ed-body ed-grid' }, leftCol, rightCol);
+
+    /* 備註與 Alert 同欄：Alert 向上擴充時，備註以 flex 讓出高度，不產生全域捲軸 */
+    modalCleanup = () => {};
 
     [titleInput, locInput, noteInput].forEach((el) => el.addEventListener('input', () => {
       statusErr = '';
@@ -1008,7 +1363,22 @@ window.CW.editor = (function () {
 
     const btnDelete = h('button', { class: 'btn danger', type: 'button', text: T.delete || '刪除' });
     btnDelete.addEventListener('click', async () => {
-      const msg = ev && ev.recurringEventId ? T.confirmDeleteInstance : T.confirmDeleteEvent(ev ? ev.title : '');
+      if (ev && ev.recurringEventId && ev.sourceType === 'local') {
+        const scope = await dialog.choose(T.chooseDeleteScope || '要刪除哪個範圍？', {
+          options: [
+            { value: 'instance', label: T.deleteInstanceOnly || '僅刪此筆', primary: true },
+            { value: 'future', label: T.scopeFuture || '此及後續' },
+            { value: 'series', label: T.deleteSeries || '刪除整串' }
+          ]
+        });
+        if (!scope) return;
+        closeModal();
+        opts.onDone && opts.onDone({ action: 'delete', event: ev, deleteScope: scope });
+        return;
+      }
+      const msg = ev && ev.recurringEventId
+        ? T.confirmDeleteInstance
+        : T.confirmDeleteEvent(ev ? ev.title : '');
       const ok = await askConfirm(msg, T.delete);
       if (!ok) return;
       closeModal();
@@ -1019,7 +1389,7 @@ window.CW.editor = (function () {
       class: 'btn primary', type: 'button',
       text: mode === 'create' ? (T.create || '建立') : (T.save || '儲存')
     });
-    btnSave.addEventListener('click', () => {
+    btnSave.addEventListener('click', async () => {
       state.title = titleInput.value.trim();
       state.location = locInput.value.trim();
       state.description = noteInput.value.trim();
@@ -1039,13 +1409,32 @@ window.CW.editor = (function () {
         if (e <= s) { statusErr = T.badTime || '結束時間需要晚於開始時間'; refreshStatus(); return; }
       }
 
+      /* 儲存前以 UI 目前值回寫重複規則，避免只改下拉卻沿用舊 state 造成回退。 */
+      state.freq = repNone.checked ? 'none' : repType.value;
+      state.interval = state.freq === 'custom'
+        ? Math.max(1, Math.min(99, Number(repNum.value) || 1))
+        : 1;
+      state.customFreq = state.freq === 'custom' ? unitCodeOf(repUnit.value) : 'WEEKLY';
+
+      let saveScope = 'all';
+      if (ev && ev.recurringEventId && ev.sourceType === 'local') {
+        saveScope = await dialog.choose(T.chooseSaveScope || '這是重複行程的一次，要套用到哪裡？', {
+          options: [
+            { value: 'instance', label: T.scopeInstance || '僅此行程', primary: true },
+            { value: 'future', label: T.scopeFuture || '此及後續' },
+            { value: 'all', label: T.scopeAll || '全部行程' }
+          ]
+        });
+        if (!saveScope) return;
+      }
       closeModal();
       opts.onDone && opts.onDone({
         action: 'save',
         mode,
         event: ev,
         values: state,
-        body: toBody(state),
+        body: toBody(state, { includeRecurrence: saveScope !== 'instance' }),
+        saveScope,
         fromCopy: Boolean(opts.copyMode)
       });
     });
@@ -1068,9 +1457,9 @@ window.CW.editor = (function () {
 
     const actions = h('div', { class: 'ed-foot' },
       h('div', { class: 'ed-foot-left' },
+        statusEl,
         copyHint || (mode === 'edit' && !readOnly ? btnCopy : null)
       ),
-      statusEl,
       h('div', { class: 'ed-foot-right' },
         mode === 'edit' ? btnDelete : pasteNoteBtn,
         btnCancel,
@@ -1098,10 +1487,18 @@ window.CW.editor = (function () {
       body.classList.toggle('ed-readonly', readOnly);
       modal.querySelectorAll('input, textarea, select, button').forEach((el) => {
         if (el.classList.contains('modal-close') || el === btnCopy || el === btnCancel || el === calBtn) return;
-        el.disabled = readOnly;
-        if (readOnly) el.tabIndex = -1;
-        else el.removeAttribute('tabindex');
+        if (readOnly) {
+          el.disabled = true;
+          el.tabIndex = -1;
+        } else {
+          el.removeAttribute('tabindex');
+        }
       });
+      if (!readOnly) {
+        syncAllDay();
+        syncRep();
+        syncAlertDisabled();
+      }
       if (btnSave) btnSave.style.display = readOnly ? 'none' : '';
       if (btnDelete) btnDelete.style.display = readOnly ? 'none' : '';
       readOnlyHintEl.hidden = !readOnly;
@@ -1131,7 +1528,14 @@ window.CW.editor = (function () {
     }
   }
 
-  function toBody(v) {
+  function recurrenceExtras(input) {
+    const source = Array.isArray(input) ? input : (input ? [input] : []);
+    return source
+      .map((line) => String(line || '').trim())
+      .filter((line) => /^(EXDATE|RDATE|EXRULE)(?:;[^:]*)?:/i.test(line));
+  }
+
+  function toBody(v, opts = {}) {
     const body = {
       summary: v.title,
       location: v.location || '',
@@ -1161,16 +1565,25 @@ window.CW.editor = (function () {
       count: v.count,
       until: v.until,
       customFreq: v.customFreq,
-      allDay: v.allDay
+      allDay: v.allDay,
+      floatingUntil: v.calendarId === 'local'
     });
-    body.recurrence = rule ? [rule] : [];
+    if (opts.includeRecurrence !== false) {
+      const extras = recurrenceExtras(v.recurrence);
+      if (rule) body.recurrence = [rule, ...extras];
+      else if (Array.isArray(v.recurrence) && v.recurrence.length && !v.repeatRemoved) body.recurrence = v.recurrence.slice();
+      else body.recurrence = [];
+    }
 
-    const remindOverrides = (v.reminders || [])
-      .filter((m) => m !== null && m !== undefined && m !== '')
-      .map((m) => ({ method: 'popup', minutes: Number(m) }));
-    if (v.reminders) {
-      /* 空数组代表明确「不提醒」，不能再回退成 useDefault */
-      body.reminders = { useDefault: false, overrides: remindOverrides };
+    if (Array.isArray(v.reminders)) {
+      const remindOverrides = v.reminders
+        .filter((alert) => alert && !alert.draft)
+        .map((alert) => ({ method: 'popup', minutes: alertToMinutes(alert, v) }))
+        .filter((item) => Number.isFinite(item.minutes));
+      /* 既有事件未動過預設提醒時維持 useDefault；其餘情況明確寫入 overrides */
+      body.reminders = (!v.remindersTouched && remindOverrides.length === 0)
+        ? { useDefault: true }
+        : { useDefault: false, overrides: remindOverrides };
     } else {
       body.reminders = v.remindMinutes != null
         ? { useDefault: false, overrides: [{ method: 'popup', minutes: Number(v.remindMinutes) }] }
@@ -1220,29 +1633,37 @@ window.CW.editor = (function () {
       try {
         const data = await window.api.clipboard.read();
         let text = String(data.text || '').trim();
+        let ocrMessage = '';
         if (data.hasImage) {
           status.textContent = T.importOcrWorking;
           const ocr = await window.api.clipboard.ocr(data.imageDataUrl);
           if (ocr && ocr.ok && ocr.text) {
             text = (text ? text + '\n' : '') + String(ocr.text).trim();
             status.textContent = T.importOcrDone;
-          } else if (ocr && ocr.reason === 'NO_OCR') {
-            status.textContent = T.importOcrOff;
           } else {
-            status.textContent = T.importOcrFail;
+            const rawReason = (ocr && (ocr.reason || ocr.error)) || 'OCR_EMPTY';
+            const codeMatch = String(rawReason).match(/^[A-Z][A-Z0-9_]*/);
+            const code = codeMatch ? codeMatch[0] : 'OCR_FAILED';
+            console.error('[clipboard] OCR failed', ocr);
+            ocrMessage = (code === 'NO_OCR' ? T.importOcrOff : T.importOcrFail) + '（' + code + '）';
+            status.textContent = ocrMessage;
           }
         }
         if (text) {
           ta.value = text;
           setStep('parse');
           status.textContent = T.importReadDone || '已讀取剪貼簿，請按「辨識」。';
+        } else if (ocrMessage) {
+          setStep('read');
+          status.textContent = ocrMessage;
         } else {
           setStep('read');
           status.textContent = T.importEmpty;
         }
       } catch (err) {
+        console.error('[clipboard] read failed', err);
         setStep('read');
-        status.textContent = (T.readFailedPrefix || '讀取失敗：') + String(err.message || err);
+        status.textContent = (T.readFailedPrefix || '讀取失敗：') + 'CLIPBOARD_READ_FAILED';
       } finally {
         btnPaste.disabled = false;
       }
@@ -1264,8 +1685,9 @@ window.CW.editor = (function () {
           ? r.warnings.join('；')
           : (T.importParsed || '已辨識，請核對後加入行程。');
       } catch (err) {
+        console.error('[import] parse failed', err);
         setStep('parse');
-        status.textContent = (T.importFailed || '加入行程失敗：') + String(err.message || err);
+        status.textContent = (T.importFailed || '加入行程失敗：') + 'IMPORT_PARSE_FAILED';
       }
     });
 
@@ -1291,7 +1713,8 @@ window.CW.editor = (function () {
         }
         closeModal();
       } catch (err) {
-        status.textContent = (T.importFailed || '加入行程失敗：') + String(err.message || err);
+        console.error('[import] save failed', err);
+        status.textContent = (T.importFailed || '加入行程失敗：') + 'IMPORT_SAVE_FAILED';
         setStep('add');
       }
     });
