@@ -861,14 +861,13 @@ window.CW.editor = (function () {
       repUnit.disabled = !customLike;
       repNth.disabled = !nthLike;
       repWd.disabled = !(nthLike || lastLike);
+      const type = off ? 'never' : (state.endType || 'never');
+      const endEditable = !off && t !== 'none';
       repCustomBlock.classList.toggle('is-off', !customLike);
-      repEndBlock.classList.toggle('is-off', !customLike);
+      repEndBlock.classList.toggle('is-off', !endEditable);
       repNth.classList.toggle('is-off', !nthLike);
       repWd.classList.toggle('is-off', !(nthLike || lastLike));
-      if (customLike) state.customFreq = customFreq;
-
-      const type = off ? 'never' : (state.endType || 'never');
-      const endEditable = !off && (customLike || type !== 'never');
+      if (!off) state.customFreq = unitCodeOf(repUnit.value);
       repNever.disabled = !endEditable;
       repNever.checked = !endEditable || type === 'never';
       repUntil.disabled = !endEditable;
@@ -912,6 +911,7 @@ window.CW.editor = (function () {
         repUnit.value = UNIT_OF_FREQ[t];
         repNum.value = '1';
         state.interval = 1;
+        state.customFreq = unitCodeOf(UNIT_OF_FREQ[t]);
       }
       syncCycleFromStart();
       markDirty();

@@ -688,3 +688,26 @@ test('Editor toBody recurrenceTouched=true 保留使用者自訂規則', async (
   assert.equal(captured[0].masterRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=1');
   assert.equal(captured[0].create.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=28;COUNT=8');
 });
+
+
+test('parseRRule 保留自訂 1 天/1 週並解析完整欄位', () => {
+  const context = { window: {} };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/renderer/parser.js'), 'utf8'), context);
+  const P = context.window.CW.parser;
+
+  const full = P.parseRRule('RRULE:FREQ=MONTHLY;INTERVAL=2;BYDAY=MO,TU;BYMONTHDAY=15;BYMONTH=3;COUNT=5;UNTIL=20261231T235959');
+  assert.equal(full.freq, 'custom');
+  assert.equal(full.customFreq, 'MONTHLY');
+  assert.equal(full.interval, 2);
+  assert.equal(full.byDay.join(','), 'MO,TU');
+  assert.equal(full.byMonthDay, 15);
+  assert.equal(full.byMonth, 3);
+  assert.equal(full.endType, 'count');
+  assert.equal(full.count, 5);
+  assert.equal(full.until, '2026-12-31');
+
+  assert.equal(P.parseRRule('RRULE:FREQ=DAILY;INTERVAL=1').freq, 'custom');
+  assert.equal(P.parseRRule('RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO').freq, 'custom');
+  assert.equal(P.parseRRule('RRULE:FREQ=WEEKLY;BYDAY=MO').freq, 'weekly');
+});
