@@ -748,3 +748,46 @@ test('buildRRule -> parseRRule 往返保留自訂與預設頻率', () => {
   assert.equal(countParsed.endType, 'count');
   assert.equal(countParsed.count, 5);
 });
+
+
+test('OCR 解析：日期标签优先、未匹配不回填、12/51 不硬改、时间保守正规化', () => {
+  const context = { window: {} };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/renderer/parser.js'), 'utf8'), context);
+  const P = context.window.CW.parser;
+
+  const labeled = P.parse('12/31 專案會議\n日期：2026/12/25\n時間：13 : : 00-14:30\n地點：1F會議室');
+  assert.equal(labeled.date, '2026-12-25');
+  assert.equal(labeled.dateMatched, true);
+  assert.equal(labeled.startTime, '13:00');
+  assert.equal(labeled.endTime, '14:30');
+  assert.equal(labeled.startTimeMatched, true);
+  assert.equal(labeled.endTimeMatched, true);
+  assert.equal(labeled.location, '1F會議室');
+
+  const noDateNoTime = P.parse('討論事情');
+  assert.equal(noDateNoTime.dateMatched, false);
+  assert.equal(noDateNoTime.date, null);
+  assert.equal(noDateNoTime.startTimeMatched, false);
+  assert.equal(noDateNoTime.endTimeMatched, false);
+  assert.equal(noDateNoTime.startTime, null);
+  assert.equal(noDateNoTime.endTime, null);
+
+  const dateOnly = P.parse('明天討論');
+  assert.equal(dateOnly.dateMatched, true);
+  assert.equal(dateOnly.startTimeMatched, false);
+  assert.equal(dateOnly.endTimeMatched, false);
+  assert.equal(dateOnly.startTime, null);
+  assert.equal(dateOnly.endTime, null);
+
+  const invalidDate = P.parse('日期：12/51\n12/31 會議');
+  assert.equal(invalidDate.dateMatched, false);
+  assert.equal(invalidDate.date, null);
+
+  const noColon = P.parse('明天 0000-2359 值班');
+  assert.equal(noColon.startTime, '00:00');
+  assert.equal(noColon.endTime, '23:59');
+
+  assert.equal(P.parse('地點：1F').location, '1F');
+  assert.equal(P.parse('地點：IF').location, 'IF');
+});

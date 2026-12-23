@@ -1188,15 +1188,15 @@ window.CW.editor = (function () {
         const r = P.parse(text);
         const filled = [];
         if (r.title && !titleInput.value.trim()) { titleInput.value = r.title; filled.push(T.title || '標題'); }
-        if (r.date) {
+        if (r.dateMatched && r.date) {
           state.startDate = r.date;
           if (state.endDate < r.date) state.endDate = r.date;
           const sd = startDateBtn.querySelector('.val'); if (sd) sd.textContent = state.startDate;
           const edt = endDateBtn.querySelector('.val'); if (edt) edt.textContent = state.endDate;
           filled.push(T.date || '日期');
         }
-        if (r.startTime) { state.startTime = r.startTime; startTimeField.value = r.startTime; filled.push(T.startTime || '開始時間'); }
-        if (r.endTime) { state.endTime = r.endTime; endTimeField.value = r.endTime; filled.push(T.endTime || '結束時間'); }
+        if (r.startTimeMatched && r.startTime) { state.startTime = r.startTime; startTimeField.value = r.startTime; filled.push(T.startTime || '開始時間'); }
+        if (r.endTimeMatched && r.endTime) { state.endTime = r.endTime; endTimeField.value = r.endTime; filled.push(T.endTime || '結束時間'); }
         if (r.location && !locInput.value.trim()) { locInput.value = r.location; filled.push(T.location || '地點'); }
         noteInput.value = (noteInput.value.trim() ? noteInput.value.trimEnd() + '\n' : '') + text;
         markDirty();
@@ -1825,18 +1825,24 @@ window.CW.editor = (function () {
       body,
       hasWritable() { return writableCals.length > 0; },
       fill(r) {
-        f.title.value = r.title || '';
-        cur.date = r.startDate || r.date;
-        cur.endDate = r.endDate || cur.date;
-        cur.startTime = r.startTime;
-        cur.endTime = r.endTime;
-        cur.allDay = r.allDay;
-        f.date.querySelector('.val').textContent = cur.date;
-        f.endDate.querySelector('.val').textContent = cur.endDate;
-        f.startTime.querySelector('.val').textContent = r.startTime;
-        f.endTime.querySelector('.val').textContent = r.endTime;
-        f.location.value = r.location || '';
-        f.description.value = r.description || '';
+        if (r.title) f.title.value = r.title;
+        if (r.dateMatched && (r.startDate || r.date)) {
+          cur.date = r.startDate || r.date;
+          if (cur.endDate < cur.date) cur.endDate = cur.date;
+          f.date.querySelector('.val').textContent = cur.date;
+          f.endDate.querySelector('.val').textContent = cur.endDate;
+        }
+        if (r.startTimeMatched && r.startTime) {
+          cur.startTime = r.startTime;
+          f.startTime.querySelector('.val').textContent = cur.startTime;
+        }
+        if (r.endTimeMatched && r.endTime) {
+          cur.endTime = r.endTime;
+          f.endTime.querySelector('.val').textContent = cur.endTime;
+        }
+        if (r.dateMatched || r.startTimeMatched || r.endTimeMatched) cur.allDay = !!r.allDay;
+        if (r.location) f.location.value = r.location;
+        if (r.description) f.description.value = r.description;
       },
       collect() {
         const title = f.title.value.trim();
