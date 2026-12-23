@@ -712,6 +712,44 @@ test('parseRRule 保留自訂 1 天/1 週並解析完整欄位', () => {
   assert.equal(P.parseRRule('RRULE:FREQ=WEEKLY;BYDAY=MO').freq, 'weekly');
 });
 
+test('本地 Custom 重複規則可展開為實例', () => {
+  const parserContext = { window: {} };
+  vm.createContext(parserContext);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/renderer/parser.js'), 'utf8'), parserContext);
+
+  const context = {
+    window: { CW: { parser: parserContext.window.CW.parser } },
+    DU: {
+      ...dateUtils,
+      hm: (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    },
+    Date,
+    Math,
+    Number,
+    Array,
+    String
+  };
+  vm.createContext(context);
+  vm.runInContext(`const MAX_LOCAL_INSTANCES = 500;
+${extractFunction(apiSource, 'localOccurrenceStarts')}
+${extractFunction(apiSource, 'expandLocalEvents')}
+this.fn = expandLocalEvents;`, context);
+
+  const events = context.fn([{
+    id: 'ics:custom-series',
+    uid: 'custom-series',
+    title: 'Custom repeat',
+    allDay: false,
+    start: '2026-12-01T09:00:00',
+    end: '2026-12-01T10:00:00',
+    recurrence: ['RRULE:FREQ=DAILY;INTERVAL=1;COUNT=3']
+  }], new Date('2026-12-01T00:00:00'), new Date('2026-12-05T23:59:59'));
+
+  assert.equal(events.length, 3);
+  assert.equal(events[1].id, 'ics:custom-series::2026-12-02T09:00');
+  assert.equal(events[2].start, '2026-12-03T09:00:00');
+});
+
 
 test('buildRRule -> parseRRule 往返保留自訂與預設頻率', () => {
   const context = { window: {} };

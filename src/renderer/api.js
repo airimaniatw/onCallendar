@@ -132,6 +132,10 @@ window.CW.api = (function () {
     if (!base) return [];
     const rule = window.CW.parser.parseRRule(ev.recurrence);
     if (!rule || rule.freq === 'none') return [base];
+    /* parseRRule 會把含 INTERVAL 的規則標成 custom；展開時仍須使用實際 FREQ。 */
+    const freq = rule.freq === 'custom'
+      ? String(rule.customFreq || '').toLowerCase()
+      : rule.freq;
     const until = rule.until ? DU.parseYmd(rule.until) : null;
     if (until) until.setHours(23, 59, 59, 999);
     const limit = rule.endType === 'count' ? Math.max(1, Number(rule.count) || 1) : Infinity;
@@ -167,27 +171,27 @@ window.CW.api = (function () {
       if (cursor > to) break;
       const dayDiff = DU.daysBetween(base, cursor);
       let hit = false;
-      if (rule.freq === 'daily') {
+      if (freq === 'daily') {
         hit = dayDiff % step === 0;
-      } else if (rule.freq === 'weekdays') {
+      } else if (freq === 'weekdays') {
         const wd = cursor.getDay();
         hit = wd >= 1 && wd <= 5 && Math.floor(dayDiff / 7) % step === 0;
-      } else if (rule.freq === 'weekly') {
+      } else if (freq === 'weekly') {
         const key = weekKeys[cursor.getDay()];
         const inSet = byDay.length ? byDay.includes(key) : cursor.getDay() === base.getDay();
         hit = inSet && Math.floor(dayDiff / 7) % step === 0;
-      } else if (rule.freq === 'monthly') {
+      } else if (freq === 'monthly') {
         const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + (cursor.getMonth() - base.getMonth());
         hit = cursor.getDate() === base.getDate() && monthDiff % step === 0;
-      } else if (rule.freq === 'monthlyNth' || rule.freq === 'monthlyLast') {
+      } else if (freq === 'monthlyNth' || freq === 'monthlyLast') {
         const monthDiff = (cursor.getFullYear() - base.getFullYear()) * 12 + (cursor.getMonth() - base.getMonth());
         const key = weekKeys[cursor.getDay()];
         const dim = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
         const nth = Math.ceil(cursor.getDate() / 7);
-        const want = rule.freq === 'monthlyLast' ? -1 : Math.min(5, Number(rule.nth) || 1);
+        const want = freq === 'monthlyLast' ? -1 : Math.min(5, Number(rule.nth) || 1);
         hit = monthDiff % step === 0 && key === (rule.weekday || 'MO')
           && (want === -1 ? cursor.getDate() + 7 > dim : nth === want);
-      } else if (rule.freq === 'yearly') {
+      } else if (freq === 'yearly') {
         const yearDiff = cursor.getFullYear() - base.getFullYear();
         const mo = Number(rule.byMonth) || (base.getMonth() + 1);
         const day = Number(rule.byMonthDay) || base.getDate();

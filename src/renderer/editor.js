@@ -609,7 +609,7 @@ window.CW.editor = (function () {
     [1, 2, 3, 4, 5].forEach((n) => {
       const o = document.createElement('option');
       o.value = String(n);
-      o.textContent = n === 5 ? (T.lastOne || '最後一個') : (T.nthOne ? T.nthOne(n) : `第 ${n} 個`);
+      o.textContent = T.nthOne ? T.nthOne(n) : `第 ${n} 個`;
       o.selected = Number(state.nth) === n;
       repNth.appendChild(o);
     });

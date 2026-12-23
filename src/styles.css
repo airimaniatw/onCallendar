@@ -2553,9 +2553,10 @@ select,
 .modal.editor-modal .ed-repeat-field { width: 100%; margin-bottom: 10px; }
 .ed-repeat { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ed-repeat .rep-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ed-repeat .rep-line:first-child { flex-wrap: wrap; }
 .ed-repeat .rep-lbl { flex: 0 0 40px; color: var(--muted); }
 .ed-repeat .rep-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 0; }
-.ed-repeat .rep-type { flex: 1 1 0; min-width: 0; }
+.ed-repeat .rep-type { flex: 1 1 150px; min-width: 0; }
 .ed-repeat .rep-unit { flex: 0 0 46px; width: 46px; min-width: 0; }
 .ed-repeat .rep-num,
 .ed-repeat .rep-count { flex: 0 0 72px; width: 72px; text-align: center; }
@@ -3713,7 +3714,7 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .modal.editor-modal .ed-left > .field-remind > label,
 .modal.editor-modal .ed-left > .field-inline > label,
 .modal.editor-modal .ed-repeat .rep-lbl {
-  flex: 0 0 48px;
+  flex: 0 0 60px;
   min-width: 0;
   line-height: 1.4;
   white-space: nowrap;

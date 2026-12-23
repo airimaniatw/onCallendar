@@ -236,7 +236,9 @@ window.CW.pickers = (function () {
 
     const draw = () => {
       grid.innerHTML = '';
-      (T.repWeekdays || ['日', '一', '二', '三', '四', '五', '六']).forEach((w) => grid.appendChild(el('div', 'cw', w)));
+      /* 星期標頭固定用短名：英文 Sun–Sat、繁中 日–六，避免完整星期名撐爆彈窗 */
+      const dowLabels = T.repWeekdaysShort || T.repWeekdays || ['日', '一', '二', '三', '四', '五', '六'];
+      dowLabels.forEach((w) => grid.appendChild(el('div', 'cw', w)));
 
       const first = new Date(viewYear, viewMonth, 1);
       const offset = first.getDay();
@@ -808,7 +810,7 @@ window.CW.pickers = (function () {
         [1, 2, 3, 4, 5].forEach((n) => {
           const o = document.createElement('option');
           o.value = String(n);
-          o.textContent = n === 5 ? (T.lastOne || '最後一個') : (T.nthOne ? T.nthOne(n) : `第 ${n} 個`);
+          o.textContent = T.nthOne ? T.nthOne(n) : `第 ${n} 個`;
           o.selected = Number(s.nth) === n;
           nthSel.appendChild(o);
         });
