@@ -65,6 +65,7 @@ window.CW.locales['zh-TW'] = {
   titlePlaceholder: '例如：客戶拜訪／專案週會',
   locationPlaceholder: '選填',
   notePlaceholder: '選填：議程、與會人…',
+  notePlaceholderHint: '* 支援超連結',
   openMap: '在地圖中開啟',
   addReminder: '+ 新增提醒',
   save: '儲存',

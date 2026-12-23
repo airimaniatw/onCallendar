@@ -615,7 +615,8 @@ window.CW.parser = (function () {
       freq,
       interval: Math.max(1, Number(bag.INTERVAL) || 1),
       byDay: simpleDays.filter((d) => /^[A-Z]{2}$/.test(d)),
-      nth: nthMatch && Number(nthMatch[1]) > 0 ? Number(nthMatch[1]) : 1,
+      nth: nthMatch ? Number(nthMatch[1]) : 1,
+      byDayNth: Boolean(nthMatch),
       weekday: nthMatch ? nthMatch[2] : (simpleDays[0] || 'MO'),
       byMonth: Number(bag.BYMONTH) || 0,
       byMonthDay: Number(bag.BYMONTHDAY) || 0,
@@ -652,8 +653,20 @@ window.CW.parser = (function () {
     } else if (opts.freq === 'custom') {
       const unit = opts.customFreq || 'WEEKLY';
       parts.push(`FREQ=${unit}`);
-      if (unit === 'WEEKLY' && byDay.length) parts.push(`BYDAY=${byDay.join(',')}`);
-      if (unit === 'MONTHLY' && opts.byMonthDay) parts.push(`BYMONTHDAY=${opts.byMonthDay}`);
+      if (unit === 'WEEKLY' && byDay.length) {
+        parts.push(`BYDAY=${byDay.join(',')}`);
+      } else if (unit === 'MONTHLY') {
+        if (byDay.length === 1 && opts.byDayNth) {
+          parts.push(`BYDAY=${Number(opts.nth) || 1}${opts.weekday || byDay[0]}`);
+        } else if (byDay.length) {
+          parts.push(`BYDAY=${byDay.join(',')}`);
+        } else if (opts.byMonthDay) {
+          parts.push(`BYMONTHDAY=${Number(opts.byMonthDay)}`);
+        }
+      } else if (unit === 'YEARLY') {
+        if (opts.byMonth) parts.push(`BYMONTH=${Number(opts.byMonth)}`);
+        if (opts.byMonthDay) parts.push(`BYMONTHDAY=${Number(opts.byMonthDay)}`);
+      }
     } else {
       parts.push(`FREQ=${String(opts.freq).toUpperCase()}`);
     }

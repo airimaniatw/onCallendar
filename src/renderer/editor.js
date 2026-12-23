@@ -327,6 +327,7 @@ window.CW.editor = (function () {
       freq: repeat ? repeat.freq : 'none',
       interval: repeat ? repeat.interval : 1,
       byDay: repeat ? repeat.byDay.slice() : [],
+      byDayNth: repeat ? Boolean(repeat.byDayNth) : false,
       nth: repeat ? repeat.nth : 1,
       weekday: repeat ? repeat.weekday : 'MO',
       byMonth: repeat && repeat.byMonth > 0
@@ -460,7 +461,11 @@ window.CW.editor = (function () {
     syncMapBtn();
 
     /* 備註 */
-    const noteInput = h('textarea', { class: 'ed-note', rows: '5', placeholder: T.notePlaceholder || '選填：議程、與會人…' });
+    const noteInput = h('textarea', {
+      class: 'ed-note',
+      rows: '5',
+      placeholder: [T.notePlaceholder || '選填：議程、與會人…', T.notePlaceholderHint || '* supports hyperlinks'].join('\n')
+    });
     noteInput.value = state.description || '';
 
     /* 行事曆 */
@@ -596,6 +601,7 @@ window.CW.editor = (function () {
         byDayTouched = true;
         if (state.byDay.includes(k)) state.byDay = state.byDay.filter((x) => x !== k);
         else state.byDay.push(k);
+        state.byDayNth = false;
         if (customDraft) customDraft.byDay = state.byDay.slice();
         b.classList.toggle('on', state.byDay.includes(k));
         statusErr = '';
@@ -626,6 +632,7 @@ window.CW.editor = (function () {
       touchRecurrence();
       nthTouched = true;
       state.nth = Number(repNth.value);
+      state.byDayNth = true;
       statusErr = '';
       markDirty();
       refreshStatus();
@@ -861,7 +868,7 @@ window.CW.editor = (function () {
       repUnit.disabled = !customLike;
       repNth.disabled = !nthLike;
       repWd.disabled = !(nthLike || lastLike);
-      const type = off ? 'never' : (state.endType || 'never');
+      const type = state.endType || 'never';
       const endEditable = !off && t !== 'none';
       repCustomBlock.classList.toggle('is-off', !customLike);
       repEndBlock.classList.toggle('is-off', !endEditable);
@@ -869,7 +876,7 @@ window.CW.editor = (function () {
       repWd.classList.toggle('is-off', !(nthLike || lastLike));
       if (!off) state.customFreq = unitCodeOf(repUnit.value);
       repNever.disabled = !endEditable;
-      repNever.checked = !endEditable || type === 'never';
+      repNever.checked = type === 'never';
       repUntil.disabled = !endEditable;
       repCount.disabled = !endEditable;
       repUntil.classList.toggle('is-off', !endEditable || type !== 'until');
@@ -895,7 +902,8 @@ window.CW.editor = (function () {
         customDraft = {
           interval: Math.max(1, Math.min(99, Number(repNum.value) || 1)),
           unit: repUnit.value,
-          byDay: state.byDay.slice()
+          byDay: state.byDay.slice(),
+          byDayNth: state.byDayNth
         };
       }
       if (t === 'custom') {
@@ -905,6 +913,7 @@ window.CW.editor = (function () {
         repNum.value = draft ? String(draft.interval) : String(Math.max(1, Number(state.interval) || 1));
         repUnit.value = draft ? draft.unit : (repUnit.value || UNIT_OF_FREQ[prev] || T.unitWeek || '週');
         state.byDay = (draft ? draft.byDay : state.byDay).slice();
+        state.byDayNth = draft ? Boolean(draft.byDayNth) : state.byDayNth;
         state.customFreq = unitCodeOf(repUnit.value);
         Array.from(repChips.children).forEach((b, i) => b.classList.toggle('on', state.byDay.includes(REP_KEYS[i])));
       } else if (UNIT_OF_FREQ[t]) {
@@ -948,7 +957,12 @@ window.CW.editor = (function () {
         state.freq = 'none';
       } else {
         repType.value = lastRepeatFreq;
-        repUnit.value = UNIT_OF_FREQ[lastRepeatFreq] || T.unitDay || '天';
+        if (lastRepeatFreq === 'custom') {
+          repNum.value = String(Math.max(1, Number(state.interval) || 1));
+          repUnit.value = UNIT_BY_CODE[state.customFreq] || UNIT_OF_FREQ.weekly;
+        } else {
+          repUnit.value = UNIT_OF_FREQ[lastRepeatFreq] || T.unitDay || '天';
+        }
         state.freq = repType.value;
       }
       markDirty();
@@ -957,7 +971,7 @@ window.CW.editor = (function () {
     });
 
     const repCustomBlock = h('div', { class: 'rep-custom-block' },
-      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.interval || '間隔' }), repNum, repUnit),
+      h('div', { class: 'rep-line rep-line-interval' }, h('span', { class: 'rep-lbl', text: T.interval || '間隔' }), repNum, repUnit, repNoneLab),
       h('div', { class: 'rep-line rep-line-days' }, h('span', { class: 'rep-lbl', text: '' }), repChips));
     const repEndBlock = h('div', { class: 'rep-end-block' },
       h('div', { class: 'rep-line rep-line-end' },
@@ -968,7 +982,7 @@ window.CW.editor = (function () {
           h('span', { class: 'rep-txt', text: T.times }),
           repNeverLab)));
     repWrap.append(
-      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.repeat || '重複' }), repType, repNoneLab),
+      h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: T.repeat || '重複' }), repType),
       repCustomBlock,
       h('div', { class: 'rep-line' }, h('span', { class: 'rep-lbl', text: '' }), repNthRow),
       repEndBlock);
@@ -1571,6 +1585,7 @@ window.CW.editor = (function () {
       interval: v.interval,
       byDay: v.byDay,
       nth: v.nth,
+      byDayNth: v.byDayNth,
       weekday: v.weekday,
       byMonth: v.byMonth,
       byMonthDay: v.byMonthDay,

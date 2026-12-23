@@ -66,6 +66,7 @@ window.CW.locales.en = {
   titlePlaceholder: 'e.g. Customer visit / weekly project meeting',
   locationPlaceholder: 'Optional',
   notePlaceholder: 'Optional: agenda, attendees…',
+  notePlaceholderHint: '* supports hyperlinks',
   openMap: 'Open in maps',
   addReminder: '+ Add alert',
   save: 'Save',

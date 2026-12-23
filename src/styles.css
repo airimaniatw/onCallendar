@@ -1243,7 +1243,7 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 .ed-body .field { margin-bottom: 16px; width: 100%; }
 .ed-body .field > label { display: block; position: static; margin-bottom: 6px; line-height: 1.4; }
 /* 開始／結束用固定兩欄網格，日期與時間不會互相擠壓或溢出到右欄 */
-.ed-pair { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 8px; }
+.ed-pair { display: grid; grid-template-columns: 1fr 108px; gap: 8px; }
 .ed-pair > .fake-input { width: 100%; min-width: 0; }
 .ed-body .fake-input { position: relative; z-index: 1; min-height: 30px; }
 /* 「重複」獨立一行並加分隔線，標籤不再貼著上一行時間框 */
@@ -2473,7 +2473,7 @@ select,
 /* ===== 行程編輯器：同一行控件尺寸統一，備註區最大化 ===== */
 .modal.editor-modal { width: min(900px, 96vw); }
 .modal.editor-modal .ed-body.ed-grid {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
   gap: 4px 16px;
   padding-bottom: 10px;
 }
@@ -2535,6 +2535,8 @@ select,
   flex-direction: column;
   height: min(880px, 94vh);
   max-height: 94vh;
+  --compact-ctl-w: 48px;
+  --compact-time-w: 76px;
 }
 .modal.editor-modal .ed-body.ed-grid {
   flex: 1 1 auto;
@@ -2552,14 +2554,14 @@ select,
 /* ===== 重複設定：內嵌展開面板，欄位與上方表單同一左緣 ===== */
 .modal.editor-modal .ed-repeat-field { width: 100%; margin-bottom: 10px; }
 .ed-repeat { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.ed-repeat .rep-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ed-repeat .rep-line:first-child { flex-wrap: wrap; }
-.ed-repeat .rep-lbl { flex: 0 0 40px; color: var(--muted); }
+.ed-repeat .rep-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ed-repeat .rep-line:first-child { flex-wrap: nowrap; }
+.ed-repeat .rep-lbl { flex: 0 0 76px; color: var(--muted); }
 .ed-repeat .rep-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 0; }
 .ed-repeat .rep-type { flex: 1 1 150px; min-width: 0; }
-.ed-repeat .rep-unit { flex: 0 0 46px; width: 46px; min-width: 0; }
+.ed-repeat .rep-unit { flex: 0 0 80px; width: 80px; min-width: 0; }
 .ed-repeat .rep-num,
-.ed-repeat .rep-count { flex: 0 0 72px; width: 72px; text-align: center; }
+.ed-repeat .rep-count { flex: 0 0 var(--compact-ctl-w); width: var(--compact-ctl-w); text-align: center; padding-left: 4px; padding-right: 4px; }
 .ed-repeat .rep-date { flex: 1 1 0; min-width: 0; }
 .ed-repeat .rep-txt { flex: 0 0 auto; color: var(--muted); }
 .ed-repeat .rep-chips { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 0; }
@@ -2584,7 +2586,38 @@ select,
   padding: 0;
   flex: 0 0 auto;
 }
-.ed-repeat .check-line input[type="checkbox"] { width: 16px; height: 16px; margin: 0; }
+.ed-repeat .check-line input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  background: var(--input-bg);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.ed-repeat .check-line input[type="checkbox"]::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+  opacity: 0;
+}
+.ed-repeat .check-line input[type="checkbox"]:checked,
+.ed-repeat .check-line input[type="checkbox"]:checked:disabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 1;
+}
+.ed-repeat .check-line input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+.ed-repeat .check-line input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+}
 .ed-repeat .rep-date.is-off { opacity: 0.4; }
 .ed-repeat [hidden] { display: none !important; }
 
@@ -2653,17 +2686,17 @@ select,
   min-width: 0;
   max-width: 100%;
 }
-.modal.editor-modal .ed-repeat .rep-line { gap: 6px; }
-.modal.editor-modal .ed-repeat .rep-lbl { flex: 0 0 40px; }
-.modal.editor-modal .ed-repeat .rep-num,
-.modal.editor-modal .ed-repeat .rep-count { flex: 0 0 64px; width: 64px; }
-.modal.editor-modal .ed-repeat .rep-unit { flex: 0 0 46px; width: 46px; min-width: 0; }
 .modal.editor-modal .ed-repeat .wchip {
   min-width: 28px;
   flex: 1 1 0;
   padding: 0 4px;
 }
 .modal.editor-modal .ed-repeat .check-line { flex-wrap: nowrap; white-space: nowrap; }
+.modal.editor-modal .ed-repeat .rep-line-interval { flex-wrap: nowrap; }
+.modal.editor-modal .ed-repeat .rep-line-interval > .check-line {
+  margin-left: 0;
+  justify-content: flex-start;
+}
 
 
 /* ===== 收尾修正：重複區停用態與同行高度對齊 ===== */
@@ -2741,7 +2774,21 @@ select,
 .time-field.is-off { opacity: .45; }
 .time-field.is-off input,
 .time-field.is-off button { cursor: not-allowed; }
-.ed-repeat .is-off { opacity: .4; }
+.ed-repeat .rep-date.is-off,
+.ed-repeat .rep-count.is-off,
+.ed-repeat select.is-off,
+.ed-repeat input.is-off,
+.ed-repeat button.is-off,
+.ed-repeat .rep-custom-block.is-off .rep-lbl,
+.ed-repeat .rep-custom-block.is-off .rep-num,
+.ed-repeat .rep-custom-block.is-off .rep-unit,
+.ed-repeat .rep-custom-block.is-off .rep-chips,
+.ed-repeat .rep-end-block.is-off > .rep-line-end > .rep-lbl,
+.ed-repeat .rep-end-block.is-off > .rep-line-end > .rep-date,
+.ed-repeat .rep-end-block.is-off .rep-count,
+.ed-repeat .rep-end-block.is-off .rep-txt {
+  opacity: .4;
+}
 .ed-repeat .wchip:disabled { opacity: .4; cursor: not-allowed; }
 
 /* 週期條件列：固定高度，7 顆星期按鈕等寬等距 */
@@ -3566,7 +3613,7 @@ input[type="range"]::-moz-range-thumb {
 /* ui fixes: repeat Ends layout */
 html[lang] .modal.editor-modal .ed-repeat .rep-line-end {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   align-items: center;
   gap: 6px;
 }
@@ -3589,15 +3636,15 @@ html[lang] .modal.editor-modal .ed-repeat .rep-line-end > .rep-date {
 html[lang] .modal.editor-modal .ed-repeat .rep-end-extra {
   grid-column: 2;
   grid-row: 2;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: var(--compact-ctl-w) 80px auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .rep-count {
-  flex: 0 0 64px;
-  width: 64px;
+  flex: 0 0 var(--compact-ctl-w);
+  width: var(--compact-ctl-w);
 }
 html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .rep-txt,
 html[lang] .modal.editor-modal .ed-repeat .rep-end-extra .check-line {
@@ -3699,6 +3746,11 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: none;
+}
+.modal.editor-modal .ed-left::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 .modal.editor-modal .ed-left > .field,
 .modal.editor-modal .ed-left > .ed-repeat-field {
@@ -3714,10 +3766,13 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .modal.editor-modal .ed-left > .field-remind > label,
 .modal.editor-modal .ed-left > .field-inline > label,
 .modal.editor-modal .ed-repeat .rep-lbl {
-  flex: 0 0 60px;
+  flex: 0 0 78px;
   min-width: 0;
   line-height: 1.4;
   white-space: nowrap;
+}
+.modal.editor-modal .ed-repeat .rep-lbl {
+  flex: 0 0 76px;
 }
 .modal.editor-modal .field-remind .ed-reminders-stack {
   flex: 1 1 0;
@@ -3750,7 +3805,7 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 }
 .modal.editor-modal .ed-repeat .rep-line-end {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   align-items: center;
   gap: 6px;
 }
@@ -3764,21 +3819,28 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
   min-width: 0;
 }
 .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: var(--compact-ctl-w) 80px auto;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px;
   min-width: 0;
 }
 .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .rep-count {
-  flex: 0 0 64px;
-  width: 64px;
-  min-width: 64px;
+  flex: 0 0 var(--compact-ctl-w);
+  width: var(--compact-ctl-w);
 }
 .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .rep-txt,
 .modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .check-line {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+.modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra .rep-txt {
+  flex: 0 0 80px;
+  min-width: 0;
+}
+.modal.editor-modal .ed-repeat .rep-line-end .rep-end-extra > .check-line {
+  margin-left: 0;
+  justify-content: flex-start;
 }
 
 /* ===== 本輪版面重整：Alert 移至右欄、備註自動讓高、全天時間停用 ===== */
@@ -3828,8 +3890,8 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 }
 .ed-body .remind-row {
   display: grid;
-  grid-template-columns: 56px 64px auto minmax(82px, 1fr) var(--ctl-h) var(--ctl-h);
-  gap: 6px;
+  grid-template-columns: var(--compact-ctl-w) 56px minmax(48px, 1fr) var(--compact-time-w) var(--ctl-h) var(--ctl-h);
+  gap: 0;
   align-items: center;
   margin-bottom: 0;
 }
@@ -3841,9 +3903,14 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
   min-height: var(--ctl-h);
   box-sizing: border-box;
 }
+.ed-body .remind-row .remind-count {
+  padding-left: 4px;
+  padding-right: 4px;
+}
 .ed-body .remind-row .remind-before {
   color: var(--muted);
   white-space: nowrap;
+  padding: 0 8px;
 }
 .ed-body .remind-row .remind-add,
 .ed-body .remind-row .remind-del {
@@ -3870,13 +3937,15 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .time-field.is-off button {
   cursor: not-allowed;
 }
-.ed-repeat .rep-custom-block.is-off,
-.ed-repeat .rep-end-block.is-off {
+.ed-repeat .rep-custom-block.is-off .rep-lbl,
+.ed-repeat .rep-custom-block.is-off .rep-num,
+.ed-repeat .rep-custom-block.is-off .rep-unit,
+.ed-repeat .rep-custom-block.is-off .rep-chips,
+.ed-repeat .rep-end-block.is-off > .rep-line-end > .rep-lbl,
+.ed-repeat .rep-end-block.is-off > .rep-line-end > .rep-date,
+.ed-repeat .rep-end-block.is-off .rep-count,
+.ed-repeat .rep-end-block.is-off .rep-txt {
   opacity: .55;
-}
-.ed-repeat .rep-custom-block.is-off *,
-.ed-repeat .rep-end-block.is-off * {
-  pointer-events: none;
 }
 .ed-foot-left {
   flex: 1 1 auto;
@@ -3890,34 +3959,25 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .modal.editor-modal .ed-head-row { margin-bottom: 7px; }
 .modal.editor-modal .ed-left > .field,
 .modal.editor-modal .ed-left > .ed-repeat-field { margin-bottom: 8px; }
-.modal.editor-modal .ed-repeat .rep-line { gap: 5px; }
+.modal.editor-modal .ed-repeat .rep-line { gap: 6px; }
 .modal.editor-modal .ed-left > .field-allday {
   height: 36.5px;
   min-height: 36.5px;
   box-sizing: border-box;
 }
 .modal.editor-modal .ed-left > .field-allday > .check-line {
+  width: var(--compact-ctl-w);
+  min-width: var(--compact-ctl-w);
   height: 100%;
   min-height: 0;
 }
 
-.modal.editor-modal .ed-repeat .rep-unit {
-  flex: 0 0 auto;
-  width: 72px;
-  min-width: 0;
-  max-width: none;
-  margin-left: auto;
-}
 
 .modal.editor-modal .ed-right .field-remind { overflow: visible; margin-bottom: 4px; }
 .modal.editor-modal .field-remind .ed-reminders {
   max-height: none;
   overflow: visible;
-  padding-right: 0;
-}
-.ed-body .remind-row {
-  grid-template-columns: 48px 56px auto minmax(0, 1fr) var(--ctl-h) var(--ctl-h);
-  gap: 4px;
+  padding-right: 4px;
 }
 .ed-body .remind-row .remind-add,
 .ed-body .remind-row .remind-del {
@@ -3943,3 +4003,8 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .ed-head-row .ed-cal-slot .fake-input .val,
 .ed-head-row .ed-cal-slot .fake-input .chev { pointer-events: none; }
 .modal.editor-modal .ed-left > .ed-repeat-field:last-child { margin-bottom: 0; }
+
+.modal.editor-modal .field-allday > .check-line input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+}
