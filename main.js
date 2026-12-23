@@ -1842,33 +1842,97 @@ function decodeIcsText(value) {
     .replace(/\\\\/g, '\\');
 }
 
-function parseIcsDate(value) {
+function tzOffsetMinutes(tzid, utcMs) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tzid,
+      hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }).formatToParts(new Date(utcMs));
+    const bag = {};
+    parts.forEach((p) => { bag[p.type] = p.value; });
+    const hour = Number(bag.hour) % 24;
+    const asUTC = Date.UTC(Number(bag.year), Number(bag.month) - 1, Number(bag.day), hour, Number(bag.minute), Number(bag.second));
+    return (asUTC - utcMs) / 60000;
+  } catch {
+    return null;
+  }
+}
+
+function wallTimeToUtc(y, mo, d, hh, mi, ss, tzid) {
+  const guess = Date.UTC(y, mo - 1, d, hh, mi, ss);
+  const off1 = tzOffsetMinutes(tzid, guess);
+  if (off1 == null) return new Date(guess);
+  const first = guess - off1 * 60000;
+  const off2 = tzOffsetMinutes(tzid, first);
+  return new Date(off2 == null ? first : guess - off2 * 60000);
+}
+
+function parseIcsDate(value, tzid) {
   const v = String(value || '').trim();
   if (!v) return null;
   if (/^\d{8}$/.test(v)) {
     return {
       date: new Date(Number(v.slice(0, 4)), Number(v.slice(4, 6)) - 1, Number(v.slice(6, 8))),
-      allDay: true
+      allDay: true,
+      mode: 'date',
+      tzid: ''
     };
   }
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(v);
   if (!m) {
     const d = new Date(v);
-    return isNaN(d.getTime()) ? null : { date: d, allDay: false };
+    return isNaN(d.getTime()) ? null : { date: d, allDay: false, mode: 'floating', tzid: '' };
   }
-  const date = m[7]
-    ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])))
-    : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
-  return { date, allDay: false };
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const hh = Number(m[4]);
+  const mi = Number(m[5]);
+  const ss = Number(m[6]);
+  const tz = String(tzid || '').trim().replace(/^"|"$/g, '');
+  if (m[7]) {
+    return { date: new Date(Date.UTC(y, mo - 1, d, hh, mi, ss)), allDay: false, mode: 'utc', tzid: '' };
+  }
+  if (tz && !/^UTC$/i.test(tz)) {
+    /* 訂閱源的 DTSTART 可能帶 TZID；若直接按本機時間解析，跨時區會偏移。 */
+    return { date: wallTimeToUtc(y, mo, d, hh, mi, ss, tz), allDay: false, mode: 'tzid', tzid: tz };
+  }
+  return { date: new Date(y, mo - 1, d, hh, mi, ss), allDay: false, mode: 'floating', tzid: '' };
+}
+
+function parseIcsTriggerMinutes(value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  /* 只处理事件开始前的负向触发，例如 -PT15M、-P1D、-P1W */
+  const m = /^-P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/.exec(v);
+  if (!m) return null;
+  const total = Number(m[1] || 0) * 10080
+    + Number(m[2] || 0) * 1440
+    + Number(m[3] || 0) * 60
+    + Number(m[4] || 0);
+  return total >= 0 ? total : null;
 }
 
 function parseIcsEvents(icsText) {
   const lines = unfoldIcs(icsText).split('\n');
   const out = [];
   let cur = null;
+  let alarm = null;
 
-  for (const line of lines) {
-    if (line === 'BEGIN:VEVENT') { cur = {}; continue; }
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line === 'BEGIN:VEVENT') { cur = { extraProps: [] }; alarm = null; continue; }
+    if (line === 'BEGIN:VALARM') { alarm = {}; continue; }
+    if (line === 'END:VALARM') {
+      if (cur && alarm && alarm.minutes != null) {
+        if (!cur.reminders) cur.reminders = { useDefault: false, overrides: [] };
+        cur.reminders.overrides.push({ method: 'popup', minutes: alarm.minutes });
+      }
+      alarm = null;
+      continue;
+    }
     if (line === 'END:VEVENT') {
       if (cur && cur.dtstart) {
         const start = cur.dtstart.date;
@@ -1891,12 +1955,23 @@ function parseIcsEvents(icsText) {
           start: cur.dtstart.allDay ? ymd(start) : start.toISOString(),
           end: cur.dtend && cur.dtend.allDay ? ymd(end) : end.toISOString(),
           color: defaultCalendarColor(),
-          status: 'confirmed',
+          status: cur.status || 'confirmed',
           recurringEventId: null,
-          recurrence: null,
-          reminders: null,
+          recurrenceId: cur.recurrenceId ? cur.recurrenceId.date.toISOString() : null,
+          recurrenceIdRaw: cur.recurrenceIdRaw || '',
+          recurrence: cur.recurrence && cur.recurrence.length ? cur.recurrence.slice() : null,
+          reminders: cur.reminders || null,
           htmlLink: '',
-          sourceType: 'ics'
+          sourceType: 'ics',
+          uid,
+          dtstartMode: cur.dtstart.mode || 'floating',
+          dtstartTzid: cur.dtstart.tzid || '',
+          dtendMode: cur.dtend ? (cur.dtend.mode || 'floating') : '',
+          dtendTzid: cur.dtend ? (cur.dtend.tzid || '') : '',
+          dtstartRaw: cur.dtstartRaw || '',
+          dtendRaw: cur.dtendRaw || '',
+          statusRaw: cur.statusRaw || '',
+          extraProps: (cur.extraProps || []).slice()
         });
       }
       cur = null;
@@ -1909,13 +1984,39 @@ function parseIcsEvents(icsText) {
     const left = line.slice(0, i);
     const value = line.slice(i + 1);
     const name = left.split(';')[0].toUpperCase();
+    const tzParam = left.split(';').map((s) => s.trim()).find((s) => /^TZID=/i.test(s));
+    const tzid = tzParam ? tzParam.slice(5).replace(/^"|"$/g, '') : '';
+
+    if (alarm) {
+      if (name === 'TRIGGER') {
+        const minutes = parseIcsTriggerMinutes(value);
+        if (minutes != null) alarm.minutes = minutes;
+      }
+      continue;
+    }
 
     if (name === 'UID') cur.uid = value.trim();
     else if (name === 'SUMMARY') cur.summary = decodeIcsText(value);
     else if (name === 'DESCRIPTION') cur.description = decodeIcsText(value);
     else if (name === 'LOCATION') cur.location = decodeIcsText(value);
-    else if (name === 'DTSTART') cur.dtstart = parseIcsDate(value);
-    else if (name === 'DTEND') cur.dtend = parseIcsDate(value);
+    else if (name === 'DTSTART') {
+      cur.dtstart = parseIcsDate(value, tzid);
+      cur.dtstartRaw = line;
+    } else if (name === 'DTEND') {
+      cur.dtend = parseIcsDate(value, tzid);
+      cur.dtendRaw = line;
+    } else if (name === 'RECURRENCE-ID') {
+      cur.recurrenceId = parseIcsDate(value, tzid);
+      cur.recurrenceIdRaw = line;
+    } else if (name === 'STATUS') {
+      cur.status = value.trim().toLowerCase();
+      cur.statusRaw = line;
+    } else if (name === 'RRULE' || name === 'EXDATE' || name === 'RDATE' || name === 'EXRULE') {
+      if (!cur.recurrence) cur.recurrence = [];
+      cur.recurrence.push(line);
+    } else if (!['DTSTAMP', 'CREATED', 'LAST-MODIFIED', 'SEQUENCE', 'TRANSP', 'CLASS', 'PRIORITY', 'URL', 'ORGANIZER', 'ATTENDEE', 'GEO'].includes(name)) {
+      cur.extraProps.push(line);
+    }
   }
 
   return out;
@@ -2496,13 +2597,21 @@ function icsStamp() {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
 }
-function localDateLine(name, value, allDay) {
-  if (allDay) {
+function localDateLine(name, value, allDay, mode, tzid) {
+  const p = (n) => String(n).padStart(2, '0');
+  if (allDay || mode === 'date') {
     const ymd = String(value).replace(/-/g, '').slice(0, 8);
     return `${name};VALUE=DATE:${ymd}`;
   }
   const d = value instanceof Date ? value : new Date(value);
-  const p = (n) => String(n).padStart(2, '0');
+  if (mode === 'utc') {
+    return `${name}:${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+  }
+  if (mode === 'tzid' && tzid) {
+    const offset = tzOffsetMinutes(tzid, d.getTime());
+    const wall = new Date(d.getTime() + (offset == null ? 0 : offset * 60000));
+    return `${name};TZID=${tzid}:${wall.getUTCFullYear()}${p(wall.getUTCMonth() + 1)}${p(wall.getUTCDate())}T${p(wall.getUTCHours())}${p(wall.getUTCMinutes())}${p(wall.getUTCSeconds())}`;
+  }
   return `${name}:${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 function buildLocalIcs(events) {
@@ -2518,11 +2627,37 @@ function buildLocalIcs(events) {
     const uid = String(ev.uid || ev.id || '').replace(/^ics:/, '');
     lines.push(`UID:${icsEscape(uid)}`);
     lines.push(`DTSTAMP:${icsStamp()}`);
-    lines.push(localDateLine('DTSTART', ev.start, ev.allDay));
-    lines.push(localDateLine('DTEND', ev.end, ev.allDay));
-    lines.push(`SUMMARY:${icsEscape(ev.summary || '')}`);
+    lines.push(ev.dtstartRaw || localDateLine('DTSTART', ev.start, ev.allDay, ev.dtstartMode, ev.dtstartTzid));
+    if (ev.dtendRaw) lines.push(ev.dtendRaw);
+    else if (ev.end) lines.push(localDateLine('DTEND', ev.end, ev.allDay, ev.dtendMode || ev.dtstartMode, ev.dtendTzid || ev.dtstartTzid));
+    lines.push(`SUMMARY:${icsEscape(ev.summary || ev.title || '')}`);
     if (ev.description) lines.push(`DESCRIPTION:${icsEscape(ev.description)}`);
     if (ev.location) lines.push(`LOCATION:${icsEscape(ev.location)}`);
+    if (ev.recurrenceIdRaw) lines.push(ev.recurrenceIdRaw);
+    else if (ev.recurrenceId) lines.push(localDateLine('RECURRENCE-ID', ev.recurrenceId, ev.allDay, ev.dtstartMode, ev.dtstartTzid));
+    if (ev.statusRaw) lines.push(ev.statusRaw);
+    else if (ev.status && ev.status !== 'confirmed') lines.push(`STATUS:${String(ev.status).toUpperCase()}`);
+    const recurrence = Array.isArray(ev.recurrence) ? ev.recurrence : (ev.recurrence ? [ev.recurrence] : []);
+    recurrence.forEach((rule) => {
+      const line = String(rule || '').trim();
+      if (!line) return;
+      lines.push(/^(RRULE|EXDATE|RDATE|EXRULE)(?:;[^:]*)?:/i.test(line) ? line : `RRULE:${line}`);
+    });
+    const extras = Array.isArray(ev.extraProps) ? ev.extraProps : [];
+    extras.forEach((line) => {
+      const text = String(line || '').trim();
+      if (text) lines.push(text);
+    });
+    const reminders = ev.reminders && Array.isArray(ev.reminders.overrides) ? ev.reminders.overrides : [];
+    reminders.forEach((item) => {
+      const minutes = Number(item && item.minutes);
+      if (!Number.isFinite(minutes) || minutes < 0) return;
+      lines.push('BEGIN:VALARM');
+      lines.push('ACTION:DISPLAY');
+      lines.push(`DESCRIPTION:${icsEscape(ev.summary || ev.title || '')}`);
+      lines.push(`TRIGGER:-PT${Math.round(minutes)}M`);
+      lines.push('END:VALARM');
+    });
     lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
@@ -2552,11 +2687,20 @@ function localEventToClient(ev) {
     start: ev.start,
     end: ev.end,
     color: customCalendarColor('local') || defaultCalendarColor(),
-    status: 'confirmed',
+    status: ev.status || 'confirmed',
     sourceType: 'local',
+    uid: ev.uid || String(ev.id || '').replace(/^ics:/, ''),
     recurringEventId: null,
-    recurrence: null,
-    reminders: null,
+    recurrenceId: ev.recurrenceId || null,
+    recurrence: Array.isArray(ev.recurrence) ? ev.recurrence.slice() : (ev.recurrence ? [ev.recurrence] : null),
+    reminders: ev.reminders && Array.isArray(ev.reminders.overrides)
+      ? {
+        useDefault: false,
+        overrides: ev.reminders.overrides
+          .filter((item) => item && Number.isFinite(Number(item.minutes)))
+          .map((item) => ({ method: 'popup', minutes: Math.max(0, Number(item.minutes)) }))
+      }
+      : null,
     htmlLink: ''
   };
 }
@@ -2586,6 +2730,7 @@ ipcMain.handle('calendar:local:list', async () => {
     ok: true,
     configured: Boolean(res.configured),
     dir: localIcsDir(),
+    file: res.file || localIcsPath(),
     events: (res.events || []).map(localEventToClient)
   };
 });
@@ -2594,39 +2739,219 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
   const file = localIcsPath();
   if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
   const body = payload.body || {};
-  const startObj = body.start || {};
-  const endObj = body.end || {};
-  const allDay = Boolean(startObj.date);
-  const start = allDay ? startObj.date : startObj.dateTime;
-  const end = allDay ? endObj.date : endObj.dateTime;
-  if (!start || !end) return { ok: false, error: '缺少開始或結束時間' };
   const current = await readLocalIcs();
   const events = current.events || [];
-  const uid = payload.eventId
+  const rawId = payload.eventId
     ? String(payload.eventId).replace(/^local:/, '').replace(/^ics:/, '')
-    : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`;
+    : '';
+  /* 展開後的實例 id 形如 uid::stamp，寫回時只更新主事件。 */
+  const uid = rawId
+    ? rawId.split('::')[0]
+    : (body.uid ? String(body.uid) : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`);
+  const idx = events.findIndex((ev) => ev.id === `ics:${uid}`);
+  const existing = idx >= 0 ? events[idx] : null;
+  const startObj = body.start || {};
+  const endObj = body.end || {};
+  const hasStart = Boolean(startObj.date || startObj.dateTime);
+  const hasEnd = Boolean(endObj.date || endObj.dateTime);
+  const allDay = hasStart ? Boolean(startObj.date) : Boolean(existing && existing.allDay);
+  const start = hasStart ? (allDay ? startObj.date : startObj.dateTime) : (existing && existing.start);
+  const end = hasEnd ? (allDay ? endObj.date : endObj.dateTime) : (existing && existing.end);
+  if (!start || !end) return { ok: false, error: '缺少開始或結束時間' };
+  /* 拖曳或局部更新只带 start/end 时保留既有 SUMMARY；新建事件才使用空标题。 */
+  const summary = body.summary === undefined
+    ? (existing ? String(existing.summary || existing.title || '') : '')
+    : String(body.summary || '');
+  const nextStartMode = allDay
+    ? 'date'
+    : (existing && existing.dtstartMode && existing.dtstartMode !== 'date' ? existing.dtstartMode : 'floating');
+  const nextEndMode = allDay
+    ? 'date'
+    : (existing && existing.dtendMode && existing.dtendMode !== 'date' ? existing.dtendMode : 'floating');
   const next = {
     uid,
-    summary: body.summary === undefined ? String(existing && existing.summary || '') : String(body.summary || ''),
+    summary,
     description: body.description === undefined ? String(existing && existing.description || '') : String(body.description || ''),
     location: body.location === undefined ? String(existing && existing.location || '') : String(body.location || ''),
     allDay,
     start,
-    end
+    end,
+    dtstartMode: nextStartMode,
+    dtstartTzid: String(existing && existing.dtstartTzid || ''),
+    dtendMode: nextEndMode,
+    dtendTzid: String(existing && existing.dtendTzid || ''),
+    dtstartRaw: hasStart ? '' : String(existing && existing.dtstartRaw || ''),
+    dtendRaw: hasEnd ? '' : String(existing && existing.dtendRaw || ''),
+    status: body.status === undefined
+      ? String(existing && existing.status || 'confirmed')
+      : String(body.status || 'confirmed').toLowerCase(),
+    statusRaw: body.status === undefined ? String(existing && existing.statusRaw || '') : '',
+    recurrenceId: existing && existing.recurrenceId ? existing.recurrenceId : null,
+    recurrenceIdRaw: existing && existing.recurrenceIdRaw ? existing.recurrenceIdRaw : '',
+    extraProps: existing && Array.isArray(existing.extraProps) ? existing.extraProps.slice() : [],
+    recurrence: body.recurrence === undefined
+      ? (existing && Array.isArray(existing.recurrence) ? existing.recurrence.slice() : (existing && existing.recurrence ? [existing.recurrence] : null))
+      : (Array.isArray(body.recurrence)
+        ? (body.recurrence.length ? body.recurrence.slice() : null)
+        : (body.recurrence ? [String(body.recurrence)] : null)),
+    reminders: body.reminders === undefined
+      ? (existing && existing.reminders ? existing.reminders : null)
+      : (body.reminders && Array.isArray(body.reminders.overrides)
+        ? {
+          useDefault: false,
+          overrides: body.reminders.overrides
+            .filter((item) => item && Number.isFinite(Number(item.minutes)))
+            .map((item) => ({ method: 'popup', minutes: Math.max(0, Number(item.minutes)) }))
+        }
+        : null)
   };
-  const idx = events.findIndex((ev) => ev.id === `ics:${uid}`);
-  const existing = idx >= 0 ? events[idx] : null;
   if (idx >= 0) events[idx] = next;
   else events.push(next);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   await fs.promises.writeFile(file, buildLocalIcs(events), 'utf8');
-  return { ok: true, eventId: `local:${uid}` };
+  return { ok: true, eventId: `ics:${uid}` };
+});
+
+function localRuleTokenDate(token, allDay) {
+  const text = String(token || '').trim();
+  if (!text) return '';
+  if (allDay) {
+    const m = /^(\d{4})(\d{2})(\d{2})/.exec(text);
+    return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+  }
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(text);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : '';
+}
+
+function splitLocalRuleExtras(source, cut, allDay) {
+  const list = Array.isArray(source) ? source : (source ? [source] : []);
+  const cutValue = String(cut || '').slice(0, allDay ? 10 : 19);
+  const oldExtras = [];
+  const newExtras = [];
+  for (const raw of list) {
+    const line = String(raw || '').trim();
+    if (!line) continue;
+    const m = /^(EXDATE|RDATE)(;[^:]*)?:(.*)$/i.exec(line);
+    if (!m) {
+      if (/^RRULE:/i.test(line)) continue;
+      oldExtras.push(line);
+      newExtras.push(line);
+      continue;
+    }
+    const name = m[1].toUpperCase();
+    const params = m[2] || '';
+    const oldTokens = [];
+    const newTokens = [];
+    for (const token of m[3].split(',').map((part) => part.trim()).filter(Boolean)) {
+      const date = localRuleTokenDate(token, allDay);
+      if (date && date < cutValue) oldTokens.push(token);
+      else newTokens.push(token);
+    }
+    if (oldTokens.length) oldExtras.push(`${name}${params}:${oldTokens.join(',')}`);
+    if (newTokens.length) newExtras.push(`${name}${params}:${newTokens.join(',')}`);
+  }
+  return { oldExtras, newExtras };
+}
+
+function withLocalRuleExtras(source, extras) {
+  const list = Array.isArray(source) ? source : (source ? [source] : []);
+  const extraList = Array.isArray(extras) ? extras : [];
+  const out = [];
+  const seen = new Set();
+  const add = (line) => {
+    const value = String(line || '').trim();
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    out.push(value);
+  };
+  const sourceRule = list.find((line) => /^RRULE:/i.test(String(line || '').trim()));
+  const extraRule = extraList.find((line) => /^RRULE:/i.test(String(line || '').trim()));
+  add(sourceRule || extraRule);
+  for (const line of extraList) {
+    if (!/^RRULE:/i.test(String(line || '').trim())) add(line);
+  }
+  for (const line of list) {
+    const value = String(line || '').trim();
+    if (/^(RRULE|EXDATE|RDATE):/i.test(value)) continue;
+    add(value);
+  }
+  return out;
+}
+
+ipcMain.handle('calendar:local:split', async (_e, payload = {}) => {
+  const file = localIcsPath();
+  if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
+  const masterUid = String(payload.masterUid || '').replace(/^local:/, '').replace(/^ics:/, '').split('::')[0];
+  if (!masterUid) return { ok: false, error: '缺少母事件識別' };
+  const current = await readLocalIcs();
+  const events = (current.events || []).slice();
+  const idx = events.findIndex((ev) => ev.id === `ics:${masterUid}`);
+  if (idx < 0) return { ok: false, error: '找不到母事件' };
+
+  const cut = String(payload.cut || '');
+  const routed = cut ? splitLocalRuleExtras(events[idx].recurrence, cut, Boolean(events[idx].allDay)) : null;
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'masterRecurrence')) {
+    const source = payload.masterRecurrence;
+    const recurrence = Array.isArray(source) ? source.slice() : (source ? [String(source)] : null);
+    const routedRecurrence = routed ? withLocalRuleExtras(recurrence, routed.oldExtras) : recurrence;
+    events[idx] = { ...events[idx], recurrence: routedRecurrence && routedRecurrence.length ? routedRecurrence : null };
+  }
+
+  let createdUid = '';
+  if (payload.create) {
+    const body = payload.create;
+    const uid = body.uid ? String(body.uid) : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@oncallendar`;
+    if (events.some((ev) => ev.id === `ics:${uid}`)) return { ok: false, error: '新序列識別已存在' };
+    const startObj = body.start || {};
+    const endObj = body.end || {};
+    const allDay = Boolean(startObj.date);
+    const start = allDay ? startObj.date : startObj.dateTime;
+    const end = allDay ? endObj.date : endObj.dateTime;
+    if (!start || !end) return { ok: false, error: '缺少開始或結束時間' };
+    const sourceRecurrence = Array.isArray(body.recurrence)
+      ? body.recurrence.slice()
+      : (body.recurrence ? [String(body.recurrence)] : null);
+    const recurrence = routed ? withLocalRuleExtras(sourceRecurrence, routed.newExtras) : sourceRecurrence;
+    events.push({
+      id: `ics:${uid}`,
+      uid,
+      summary: String(body.summary || ''),
+      description: String(body.description || ''),
+      location: String(body.location || ''),
+      allDay,
+      start,
+      end,
+      recurrence: recurrence && recurrence.length ? recurrence : null,
+      reminders: body.reminders && Array.isArray(body.reminders.overrides)
+        ? {
+          useDefault: false,
+          overrides: body.reminders.overrides
+            .filter((item) => item && Number.isFinite(Number(item.minutes)))
+            .map((item) => ({ method: 'popup', minutes: Math.max(0, Number(item.minutes)) }))
+        }
+        : null
+    });
+    createdUid = uid;
+  }
+
+  if (payload.deleteUid) {
+    const deleteUid = String(payload.deleteUid).replace(/^local:/, '').replace(/^ics:/, '').split('::')[0];
+    const filtered = events.filter((ev) => ev.id !== `ics:${deleteUid}`);
+    if (filtered.length === events.length) return { ok: false, error: '找不到要刪除的序列' };
+    events.length = 0;
+    events.push(...filtered);
+  }
+
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, buildLocalIcs(events), 'utf8');
+  return { ok: true, eventId: createdUid ? `ics:${createdUid}` : '' };
 });
 
 ipcMain.handle('calendar:local:delete', async (_e, payload = {}) => {
   const file = localIcsPath();
   if (!file) return { ok: false, error: '請先選擇本地 .ics 資料夾' };
-  const uid = String(payload.eventId || '').replace(/^local:/, '').replace(/^ics:/, '');
+  const uid = String(payload.eventId || '').replace(/^local:/, '').replace(/^ics:/, '').split('::')[0];
   const current = await readLocalIcs();
   const events = (current.events || []).filter((ev) => ev.id !== `ics:${uid}`);
   await fs.promises.writeFile(file, buildLocalIcs(events), 'utf8');
@@ -2730,7 +3055,8 @@ function ensureOcrScript() {
     '$ErrorActionPreference = "Stop"',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
-    '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+    '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like "IAsyncOperation*" })[0]',
+    'if (-not $asTaskGeneric) { Write-Output "NO_ASYNC"; exit 3 }',
     'function Await($op, $type) {',
     '  $m = $asTaskGeneric.MakeGenericMethod($type)',
     '  $t = $m.Invoke($null, @($op))',
@@ -2763,6 +3089,28 @@ function ensureOcrScript() {
   return p;
 }
 
+function logOcrDiagnostics() {
+  const { execFile } = require('child_process');
+  const ps = [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    'Write-Output ("PSVersion:" + $PSVersionTable.PSVersion.ToString())',
+    'Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction SilentlyContinue',
+    'try { [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null; Write-Output "WinRT_OCR:OK" } catch { Write-Output "WinRT_OCR:FAIL" }',
+    'try { [Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime] | Out-Null; Write-Output "WinRT_Language:OK" } catch { Write-Output "WinRT_Language:FAIL" }',
+    'try { $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages; if ($langs) { $langs | ForEach-Object { "OCR_LANG:" + $_.LanguageTag } } else { Write-Output "OCR_LANG:NONE" } } catch { Write-Output "OCR_LANG:FAIL" }',
+    'try { Get-WinUserLanguageList | ForEach-Object { "USER_LANG:" + $_.LanguageTag } } catch { Write-Output "USER_LANG:FAIL" }'
+  ].join('\r\n');
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    maxBuffer: 1024 * 1024,
+    timeout: 5000,
+    windowsHide: true
+  }, (err, stdout, stderr) => {
+    if (stdout) console.log('[OCR diagnostics]\n' + String(stdout).trim());
+    if (stderr) console.error('[OCR diagnostics stderr]\n' + String(stderr).trim());
+    if (err) console.error('[OCR diagnostics error]', err.message || err);
+  });
+}
+
 ipcMain.handle('clipboard:ocr', async (_e, dataUrl) => {
   const fs = require('fs');
   const os = require('os');
@@ -2781,10 +3129,17 @@ ipcMain.handle('clipboard:ocr', async (_e, dataUrl) => {
       );
     });
     const text = raw.trim();
-    if (!text || text === 'NO_ENGINE') return { ok: false, reason: 'NO_OCR', text: '' };
+    if (!text || text === 'NO_ENGINE') {
+      logOcrDiagnostics();
+      return { ok: false, reason: 'NO_OCR', text: '' };
+    }
     return { ok: true, text };
   } catch (err) {
-    return { ok: false, reason: 'OCR_FAILED', text: '', message: String(err.message || err) };
+    console.error('[OCR] failed', err);
+    if (err && err.stdout) console.error('[OCR] stdout:', String(err.stdout).trim());
+    if (err && err.stderr) console.error('[OCR] stderr:', String(err.stderr).trim());
+    logOcrDiagnostics();
+    return { ok: false, reason: 'OCR_FAILED', text: '' };
   } finally {
     if (png) { try { fs.unlinkSync(png); } catch { /* ignore */ } }
   }
