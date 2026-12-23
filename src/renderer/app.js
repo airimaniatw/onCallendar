@@ -209,6 +209,47 @@
     return { oldExtras, newExtras };
   }
 
+  /* Google 系列拆分：舊系列 UNTIL 到拆分日前一天，新系列從拆分實例開始。 */
+  function googleCutYmd(ev) {
+    if (!ev) return '';
+    if (ev.allDay) return String(ev.start || '').slice(0, 10);
+    const d = DU.toDate(ev.start, false);
+    return d ? DU.ymd(d) : String(ev.start || '').slice(0, 10);
+  }
+
+  function googleFutureSplit(master, occurrence) {
+    const source = Array.isArray(master && master.recurrence)
+      ? master.recurrence.slice()
+      : (master && master.recurrence ? [String(master.recurrence)] : []);
+    const rrule = source.find((line) => /^RRULE:/i.test(String(line || '').trim()));
+    if (!rrule) return null;
+    const body = String(rrule).trim().replace(/^RRULE:/i, '');
+    const extras = source
+      .map((line) => String(line || '').trim())
+      .filter((line) => /^(EXDATE|RDATE|EXRULE)(?:;[^:]*)?:/i.test(line));
+    const cut = googleCutYmd(occurrence);
+    const cutDate = DU.parseYmd(cut);
+    if (!cut || !cutDate) return null;
+    const oldEnd = DU.addDays(cutDate, -1);
+    const until = occurrence.allDay
+      ? DU.ymd(oldEnd).replace(/-/g, '')
+      : `${DU.ymd(oldEnd).replace(/-/g, '')}T235959Z`;
+    const oldRule = `RRULE:${body.split(';').filter((part) => !/^(COUNT|UNTIL)=/i.test(part)).concat(`UNTIL=${until}`).join(';')}`;
+    const splitExtras = splitLocalRuleExtras(extras, cut, occurrence.allDay);
+    const newParts = body.split(';');
+    const countIndex = newParts.findIndex((part) => /^COUNT=/i.test(part));
+    if (countIndex >= 0) {
+      const originalCount = Math.max(1, Number(newParts[countIndex].split('=')[1]) || 1);
+      const dates = localRuleDates(P.parseRRule(rrule), master.start, master.allDay);
+      const before = dates.filter((date) => date < cut).length;
+      newParts[countIndex] = `COUNT=${Math.max(1, originalCount - before)}`;
+    }
+    return {
+      oldRecurrence: [oldRule, ...splitExtras.oldExtras],
+      newRecurrence: [`RRULE:${newParts.join(';')}`, ...splitExtras.newExtras]
+    };
+  }
+
   function countLocalExtraDates(input, allDay, kind) {
     const source = Array.isArray(input) ? input : (input ? [input] : []);
     const dates = new Set();
@@ -833,6 +874,62 @@
         setReceiptStatus('updatedReceipt', action, title);
         return;
       }
+      /* Google 日曆：此及後續→截斷舊系列，並建立新系列。 */
+      if (ev.sourceType === 'google' && ev.recurringEventId && saveScope === 'future') {
+        const masterId = ev.recurringEventId;
+        const master = await API.getOne({ calendarId, accountId: ev.accountId, eventId: masterId });
+        if (!master) {
+          const m = T.saveFailed ? T.saveFailed('找不到系列主事件') : '找不到系列主事件';
+          setStatus('saveFailed', m);
+          return { ok: false, error: m };
+        }
+        const split = googleFutureSplit(master, ev);
+        if (!split) {
+          const m = T.saveFailed ? T.saveFailed('此系列沒有可截斷的重複規則') : '此系列沒有可截斷的重複規則';
+          setStatus('saveFailed', m);
+          return { ok: false, error: m };
+        }
+        const beforeRecurrence = Array.isArray(master.recurrence)
+          ? master.recurrence.slice()
+          : (master.recurrence ? [String(master.recurrence)] : []);
+        const masterIdToUse = master.id || masterId;
+        assertApiOk(await API.update({
+          calendarId,
+          accountId: ev.accountId,
+          eventId: masterIdToUse,
+          patch: { recurrence: split.oldRecurrence }
+        }), T.saveFailed ? T.saveFailed('') : '');
+        const created = await API.create({
+          calendarId,
+          accountId: ev.accountId,
+          event: { ...body, recurrence: split.newRecurrence }
+        });
+        assertApiOk(created, T.saveFailed ? T.saveFailed('') : '');
+        API.clearRangeCache();
+        await refreshEvents();
+        const action = {
+          key: eventActionKey(ev, targetId),
+          label: actionLabel('拆分', ev),
+          run: async () => {
+            assertApiOk(await API.update({
+              calendarId,
+              accountId: ev.accountId,
+              eventId: masterIdToUse,
+              patch: { recurrence: beforeRecurrence }
+            }), T.saveFailed ? T.saveFailed('') : '');
+            if (created && created.eventId) {
+              assertApiOk(await API.remove({
+                calendarId,
+                accountId: ev.accountId,
+                eventId: created.eventId
+              }), T.deleteFailed ? T.deleteFailed('') : '');
+            }
+          }
+        };
+        pushUndo(action);
+        setReceiptStatus('updatedReceipt', action, title);
+        return { ok: true };
+      }
       /* 本地日曆：僅此行程→主事件加 EXDATE 並另建單次事件；
          其餘→整串保存。 */
       let updatedSeriesStart = '';
@@ -963,9 +1060,9 @@
           return assertApiOk(await API.update({
             calendarId,
             accountId: ev.accountId,
-            eventId: targetId,
+            eventId: updateId,
             patch: eventBody(before, {
-              includeRecurrence: !ev.recurringEventId,
+              includeRecurrence: !ev.recurringEventId || seriesUpdate,
               includeReminders: !ev.recurringEventId || Boolean(before.reminders)
             })
           }), T.saveFailed ? T.saveFailed('') : '');
@@ -1010,6 +1107,39 @@
         setReceiptStatus('deletedReceipt', action, title);
         return;
       }
+      /* Google 日曆：刪除此及後續→只截斷舊系列，不刪除整個系列。 */
+      if (ev.sourceType === 'google' && ev.recurringEventId && deleteScope === 'future') {
+        const masterId = ev.recurringEventId;
+        const master = await API.getOne({ calendarId, accountId: ev.accountId, eventId: masterId });
+        if (!master) throw new Error(T.deleteFailed ? T.deleteFailed('找不到系列主事件') : '找不到系列主事件');
+        const split = googleFutureSplit(master, ev);
+        if (!split) throw new Error(T.deleteFailed ? T.deleteFailed('此系列沒有可截斷的重複規則') : '此系列沒有可截斷的重複規則');
+        const beforeRecurrence = Array.isArray(master.recurrence)
+          ? master.recurrence.slice()
+          : (master.recurrence ? [String(master.recurrence)] : []);
+        const masterIdToUse = master.id || masterId;
+        assertApiOk(await API.update({
+          calendarId,
+          accountId: ev.accountId,
+          eventId: masterIdToUse,
+          patch: { recurrence: split.oldRecurrence }
+        }), T.deleteFailed ? T.deleteFailed('') : '');
+        API.clearRangeCache();
+        await refreshEvents();
+        const action = {
+          key: eventActionKey(ev, targetId),
+          label: actionLabel('刪除', ev),
+          run: async () => assertApiOk(await API.update({
+            calendarId,
+            accountId: ev.accountId,
+            eventId: masterIdToUse,
+            patch: { recurrence: beforeRecurrence }
+          }), T.deleteFailed ? T.deleteFailed('') : '')
+        };
+        pushUndo(action);
+        setReceiptStatus('deletedReceipt', action, title);
+        return;
+      }
       if (ev.sourceType === 'local' && ev.recurringEventId && deleteScope === 'instance') {
         const original = [localMasterSnapshot(ev, uid, originalRecurrence)];
         const exdateRecurrence = recurrenceWithExdate(ev);
@@ -1032,17 +1162,39 @@
         return;
       }
       const before = JSON.parse(JSON.stringify(ev));
-      assertApiOk(await API.remove({ calendarId, accountId: ev.accountId, eventId: deleteId }), T.deleteFailed ? T.deleteFailed('') : '');
+      const googleEvent = ev.sourceType === 'google'
+        || (!ev.sourceType && API.store.sourceType === 'google');
+      if (googleEvent) {
+        /* 以 cancelled 狀態刪除，保留事件識別與系列關係，Undo 可原地恢復。 */
+        assertApiOk(await API.update({
+          calendarId,
+          accountId: ev.accountId,
+          eventId: deleteId,
+          patch: { status: 'cancelled' }
+        }), T.deleteFailed ? T.deleteFailed('') : '');
+      } else {
+        assertApiOk(await API.remove({ calendarId, accountId: ev.accountId, eventId: deleteId }), T.deleteFailed ? T.deleteFailed('') : '');
+      }
       API.clearRangeCache();
       await refreshEvents();
       const action = {
         key: eventActionKey(ev, targetId),
         label: actionLabel('刪除', ev),
-        run: async () => assertApiOk(await API.create({
-          calendarId,
-          accountId: ev.accountId,
-          event: eventBody(before)
-        }), T.createFailed ? T.createFailed('') : '')
+        run: async () => {
+          if (googleEvent) {
+            return assertApiOk(await API.update({
+              calendarId,
+              accountId: ev.accountId,
+              eventId: deleteId,
+              patch: { status: 'confirmed' }
+            }), T.undoFailed || '復原失敗：請稍後再試');
+          }
+          return assertApiOk(await API.create({
+            calendarId,
+            accountId: ev.accountId,
+            event: eventBody(before)
+          }), T.createFailed ? T.createFailed('') : '');
+        }
       };
       pushUndo(action);
       setReceiptStatus('deletedReceipt', action, title);
@@ -1101,6 +1253,20 @@
           cancelText: T.cancel || '取消'
         });
         if (!answer) return;
+        if (ev.sourceType === 'local') {
+          const base = DU.toDate(ev.start, ev.allDay);
+          const end = DU.toDate(ev.end, ev.allDay);
+          if (!base || !end) return;
+          const nextStart = DU.addDays(base, delta);
+          const nextEnd = DU.addDays(end, delta);
+          const movedBody = eventBody({
+            ...ev,
+            start: ev.allDay ? DU.ymd(nextStart) : nextStart.toISOString(),
+            end: ev.allDay ? DU.ymd(nextEnd) : nextEnd.toISOString()
+          }, { includeRecurrence: false, includeReminders: Boolean(ev.reminders) });
+          await doUpdate(ev, movedBody, 'instance');
+          return;
+        }
         const moved = await moveSingleInstance(ev, delta);
         API.clearRangeCache();
         await refreshEvents();
