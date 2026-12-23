@@ -544,10 +544,9 @@ window.CW.editor = (function () {
       repType.appendChild(o);
     });
     /* 既有事件若帶 INTERVAL，改用「自訂」呈現，否則間隔值會被藏在停用欄位裡。 */
-    const hasCustomEnd = Boolean(repeat && (repeat.endType === 'count' || repeat.endType === 'until'));
     const customRule = state.freq === 'custom'
       || (state.freq !== 'none'
-        && (Number(state.interval) > 1 || hasCustomEnd)
+        && Number(state.interval) > 1
         && ['daily', 'weekly', 'weekdays', 'monthly', 'yearly'].includes(state.freq));
     const initialRepeatFreq = customRule
       ? 'custom'

@@ -1748,6 +1748,7 @@ function normalizeEvent(raw, calendarId, color, accountId) {
     status: raw.status || 'confirmed',
     sourceType: 'google',
     recurringEventId: raw.recurringEventId || null,
+    originalStartTime: raw.originalStartTime || null,
     recurrence: raw.recurrence || null,
     reminders: raw.reminders || null,
     htmlLink: raw.htmlLink || ''
@@ -2762,6 +2763,17 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
   const summary = body.summary === undefined
     ? (existing ? String(existing.summary || existing.title || '') : '')
     : String(body.summary || '');
+  const sameLocalInstant = (nextValue, previousValue, isAllDay) => {
+    if (!previousValue) return false;
+    if (isAllDay) return String(nextValue || '').slice(0, 10) === String(previousValue).slice(0, 10);
+    const a = new Date(nextValue);
+    const b = new Date(previousValue);
+    return !Number.isNaN(a.getTime()) && !Number.isNaN(b.getTime()) && a.getTime() === b.getTime();
+  };
+  const startChanged = hasStart && (!existing || allDay !== Boolean(existing.allDay) || !sameLocalInstant(start, existing.start, allDay));
+  const endChanged = hasEnd && (!existing || allDay !== Boolean(existing.allDay) || !sameLocalInstant(end, existing.end, allDay));
+  const statusChanged = body.status !== undefined
+    && (!existing || String(body.status || 'confirmed').toLowerCase() !== String(existing.status || 'confirmed').toLowerCase());
   const nextStartMode = allDay
     ? 'date'
     : (existing && existing.dtstartMode && existing.dtstartMode !== 'date' ? existing.dtstartMode : 'floating');
@@ -2776,19 +2788,19 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
     allDay,
     start,
     end,
-    dtstartMode: nextStartMode,
-    dtstartTzid: String(existing && existing.dtstartTzid || ''),
-    dtendMode: nextEndMode,
-    dtendTzid: String(existing && existing.dtendTzid || ''),
-    dtstartRaw: hasStart ? '' : String(existing && existing.dtstartRaw || ''),
-    dtendRaw: hasEnd ? '' : String(existing && existing.dtendRaw || ''),
+    dtstartMode: body.dtstartMode !== undefined ? String(body.dtstartMode || '') : nextStartMode,
+    dtstartTzid: body.dtstartTzid !== undefined ? String(body.dtstartTzid || '') : String(existing && existing.dtstartTzid || ''),
+    dtendMode: body.dtendMode !== undefined ? String(body.dtendMode || '') : nextEndMode,
+    dtendTzid: body.dtendTzid !== undefined ? String(body.dtendTzid || '') : String(existing && existing.dtendTzid || ''),
+    dtstartRaw: body.dtstartRaw !== undefined ? String(body.dtstartRaw || '') : (startChanged ? '' : String(existing && existing.dtstartRaw || '')),
+    dtendRaw: body.dtendRaw !== undefined ? String(body.dtendRaw || '') : (endChanged ? '' : String(existing && existing.dtendRaw || '')),
     status: body.status === undefined
       ? String(existing && existing.status || 'confirmed')
       : String(body.status || 'confirmed').toLowerCase(),
-    statusRaw: body.status === undefined ? String(existing && existing.statusRaw || '') : '',
-    recurrenceId: existing && existing.recurrenceId ? existing.recurrenceId : null,
-    recurrenceIdRaw: existing && existing.recurrenceIdRaw ? existing.recurrenceIdRaw : '',
-    extraProps: existing && Array.isArray(existing.extraProps) ? existing.extraProps.slice() : [],
+    statusRaw: body.statusRaw !== undefined ? String(body.statusRaw || '') : (statusChanged ? '' : String(existing && existing.statusRaw || '')),
+    recurrenceId: body.recurrenceId !== undefined ? (body.recurrenceId ? String(body.recurrenceId) : null) : (existing && existing.recurrenceId ? existing.recurrenceId : null),
+    recurrenceIdRaw: body.recurrenceIdRaw !== undefined ? String(body.recurrenceIdRaw || '') : (existing && existing.recurrenceIdRaw ? existing.recurrenceIdRaw : ''),
+    extraProps: Array.isArray(body.extraProps) ? body.extraProps.slice() : (existing && Array.isArray(existing.extraProps) ? existing.extraProps.slice() : []),
     recurrence: body.recurrence === undefined
       ? (existing && Array.isArray(existing.recurrence) ? existing.recurrence.slice() : (existing && existing.recurrence ? [existing.recurrence] : null))
       : (Array.isArray(body.recurrence)
