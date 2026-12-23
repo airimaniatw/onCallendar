@@ -55,7 +55,7 @@ window.CW.settings = (function () {
       sel.appendChild(o);
     });
     sel.addEventListener('change', () => onChange(sel.value));
-    /* 下拉自身的上下方向键只改变选项，不冒泡到主画面的翻月快捷键 */
+    /* 下拉自身的上下方向鍵只改變選項，不冒泡到主畫面的翻月快捷鍵 */
     sel.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.stopPropagation();
@@ -226,11 +226,11 @@ window.CW.settings = (function () {
 
   async function open(opts) {
     const root = document.getElementById('modal-root');
-    /* 防止异步读取设置期间重复打开，导致主进程 modalDepth 只增不减 */
+    /* 防止非同步讀取設定期間重複開啟，導致主進程 modalDepth 只增不減 */
     if (settingsOpen || root.querySelector('.modal.settings')) return;
     settingsOpen = true;
     root.innerHTML = '';
-    /* 先占住 modal 状态，避免异步读取期间跨视窗点击把主视窗降层 */
+    /* 先佔住 modal 狀態，避免非同步讀取期間跨視窗點擊把主視窗降層 */
     try { window.api.win.modal(true); } catch { /* ignore */ }
 
     let s = await window.api.settings.get();
@@ -550,7 +550,7 @@ window.CW.settings = (function () {
       const both = Boolean(revealMods.ctrl && revealMods.alt);
       modHint.hidden = !both;
       const bothHint = T.ctrlAltHoverHint || T.modBothHint || '';
-      /* 底部蓝字按实际勾选组合取文案，双勾时明确要求同时按住 Ctrl + Alt。 */
+      /* 底部藍字按實際勾選組合取文案，雙勾時明確要求同時按住 Ctrl + Alt。 */
       chkRevealCtrl.dataset.help = both ? bothHint : T.ctrlHoverHint;
       chkRevealAlt.dataset.help = both ? bothHint : T.altHoverHint;
     };
@@ -601,14 +601,14 @@ window.CW.settings = (function () {
       return Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : null;
     };
 
-    /* 输入过程中只更新预览，不重写输入框，允许先输入 3 再补成 30 */
+    /* 輸入過程中只更新預覽，不重寫輸入框，允許先輸入 3 再補成 30 */
     const previewCueOpacity = () => {
       const pct = cuePctFromInput();
       if (pct == null) return;
       document.documentElement.style.setProperty('--edge-cue-opacity', String(pct / 100));
     };
 
-    /* 失焦或变更时再 clamp 并保存；空白/非数字回填上一个合法值 */
+    /* 失焦或變更時再 clamp 並儲存；空白/非數字回填上一個合法值 */
     const commitCueOpacity = () => {
       const raw = String(cueOpacity.value).trim();
       const n = raw ? Number(raw) : NaN;

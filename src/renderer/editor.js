@@ -1570,12 +1570,12 @@ window.CW.editor = (function () {
     };
 
     if (v.allDay) {
-      /* PATCH 对 start/end 是合并语义，必须显式清掉旧的 dateTime/timeZone，否则会同时存在 date 与 dateTime */
+      /* PATCH 對 start/end 是合併語意，必須顯式清掉舊的 dateTime/timeZone，否則會同時存在 date 與 dateTime */
       body.start = { date: v.startDate, dateTime: null, timeZone: null };
       body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(v.endDate), 1)), dateTime: null, timeZone: null };
     } else {
       const tz = DU.localTimeZone();
-      /* 反向切回一般时段时，也要清掉全天事件残留的 date */
+      /* 反向切回一般時段時，也要清掉全天事件殘留的 date */
       body.start = { dateTime: `${v.startDate}T${v.startTime}:00`, timeZone: tz, date: null };
       body.end = { dateTime: `${v.endDate}T${v.endTime}:00`, timeZone: tz, date: null };
     }

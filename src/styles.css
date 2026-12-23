@@ -131,7 +131,7 @@ svg.ico.lg { width: 22px; height: 22px; }
   -webkit-app-region: drag;
   border-bottom: 1px solid var(--line-strong);
 }
-/* 顶端保留固定拖曳缓冲：工具列放大时也不会整条被按钮占满 */
+/* 頂端保留固定拖曳緩衝：工具列放大時也不會整條被按鈕占滿 */
 .tb-drag-strip {
   position: absolute;
   top: 0;
@@ -599,11 +599,11 @@ svg.ico.lg { width: 22px; height: 22px; }
 
 /* ---------------------------- 模態框 ---------------------------- */
 #modal-root:empty { display: none; }
-/* 模态打开时，标题栏及其拖曳条退出窗口拖曳，避免覆盖其上的模态控件点击被系统吞掉 */
+/* 模態開啟時，標題欄及其拖曳條退出視窗拖曳，避免覆蓋其上的模態控件點擊被系統吞掉 */
 body:has(#modal-root > *) #titlebar,
 body:has(#modal-root > *) #titlebar .tb-drag-strip { -webkit-app-region: no-drag; }
 .modal-mask {
-  /* 遮罩覆盖标题栏拖曳区，显式退出窗口拖曳，避免模态顶部控件点击被系统吞掉 */
+  /* 遮罩覆蓋標題欄拖曳區，顯式退出視窗拖曳，避免模態頂部控件點擊被系統吞掉 */
   -webkit-app-region: no-drag;
   z-index: 1000;
   position: fixed;
@@ -2814,7 +2814,7 @@ select,
   cursor: not-allowed;
 }
 
-/* 固定周期条件列高度，避免切换频率时上下跳动 */
+/* 固定週期條件列高度，避免切換頻率時上下跳動 */
 .ed-repeat .rep-line {
   min-height: calc(1.9em + 8px);
 }
@@ -2827,7 +2827,7 @@ select,
   box-sizing: border-box;
 }
 
-/* 间隔数字与单位居中，隐藏数字框的上下微调按钮避免文字偏左 */
+/* 間隔數字與單位居中，隱藏數字框的上下微調按鈕避免文字偏左 */
 .ed-repeat .rep-num,
 .ed-repeat .rep-count,
 .ed-repeat .rep-unit {
@@ -2842,13 +2842,13 @@ select,
   margin: 0;
 }
 
-/* 地点旁的图标置于输入框之上，避免 hover 蓝框左边被盖住 */
+/* 地點旁的圖示置於輸入框之上，避免 hover 藍框左邊被蓋住 */
 .ed-body .loc-row > .icon-inline {
   position: relative;
   z-index: 2;
 }
 
-/* 重复规则提示用高亮白，验证错误仍用橙色 */
+/* 重複規則提示用高亮白，驗證錯誤仍用橙色 */
 .ed-status.is-strong { color: var(--on-accent); }
 
 /* ===== 設定視窗：959×705 版面收斂 ===== */
@@ -3727,7 +3727,7 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .ed-remind-add-row .remind-icon-btn {
   border: 1px solid var(--line-strong);
 }
-/* 日历下拉：文字与箭头不拦截点击，整个按钮区域都能打开菜单 */
+/* 日曆下拉：文字與箭頭不攔截點擊，整個按鈕區域都能開啟選單 */
 .ed-cal-slot .fake-input .val,
 .ed-cal-slot .fake-input .chev {
   pointer-events: none;
@@ -3739,7 +3739,7 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .ed-head-row .ed-cal-slot .fake-input .chev { flex: 0 0 auto; pointer-events: none; }
 
 
-/* ===== 共用提醒清单与重复规则布局（中英文同一 DOM / 同一尺寸） ===== */
+/* ===== 共用提醒清單與重複規則布局（中英文同一 DOM / 同一尺寸） ===== */
 .modal.editor-modal .ed-left {
   display: flex;
   flex-direction: column;

@@ -69,7 +69,7 @@ window.CW.pickers = (function () {
 
   function place(pop, anchor, align) {
     fit(pop, anchor, align);
-    /* 剛插入時字型／圖示可能還沒完成排版，下一帧再校準一次 */
+    /* 剛插入時字型／圖示可能還沒完成排版，下一幀再校準一次 */
     requestAnimationFrame(() => {
       if (pop.isConnected) fit(pop, anchor, align);
     });

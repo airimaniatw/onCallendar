@@ -1,7 +1,7 @@
 {
   "name": "oncallendar",
   "version": "1.0.2",
-  "description": "onCallendar by AirimaniaTW —— 深色扁平月视图，联动 Google Calendar",
+  "description": "onCallendar by AirimaniaTW —— 深色扁平月視圖，聯動 Google Calendar",
   "main": "main.js",
   "author": "Arrow",
   "license": "MIT",

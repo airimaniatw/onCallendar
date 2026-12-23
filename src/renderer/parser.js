@@ -23,7 +23,7 @@ window.CW.parser = (function () {
     return x;
   }
 
-  /* OCR 常在中文之间插入空白；仅压缩中日韩字符之间的空白，保留英文词间空格。 */
+  /* OCR 常在中文之間插入空白；僅壓縮中日韓字元之間的空白，保留英文詞間空格。 */
   function compactOcrText(value) {
     return String(value || '')
       .replace(/([\u3400-\u9FFF])\s+(?=[\u3400-\u9FFF])/g, '$1')

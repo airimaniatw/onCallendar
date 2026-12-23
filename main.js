@@ -405,7 +405,7 @@ function saveSettings(patch) {
 /* ==================================================================
  * 主視窗
  * ================================================================== */
-/* 主題：亮色 / 暗色（默認暗色，兼容旧 settings.json） */
+/* 主題：亮色 / 暗色（預設暗色，兼容舊 settings.json） */
 function themeBackground(theme) {
   return theme === 'light' ? '#f5f6f8' : '#1a1a1a';
 }
@@ -423,7 +423,7 @@ function applyTheme(theme) {
     try { bubbleWindow.setBackgroundColor(bubbleBackground(t)); } catch { /* ignore */ }
     try { bubbleWindow.webContents.send('bubble:refresh'); } catch { /* ignore */ }
   }
-  /* 主题切换会触发重绘；钉选状态下补一次严格置顶，避免层级被系统重排后下沉。 */
+  /* 主題切換會觸發重繪；釘選狀態下補一次嚴格置頂，避免層級被系統重排後下沉。 */
   if (loadSettings().alwaysOnTop) reassertPinnedTopmost();
 }
 
@@ -471,14 +471,14 @@ function createMainWindow() {
   }
 
   mainWindow = new BrowserWindow(opts);
-  /* 无边框窗口的可拖拽区域在 Windows 上会被当成标题栏，右键弹出系统窗口菜单
-     （最大化／还原／关闭）。日历不是普通窗口，直接阻止这个菜单。 */
+  /* 無邊框視窗的可拖曳區域在 Windows 上會被當成標題列，右鍵彈出系統視窗選單
+     （最大化／還原／關閉）。日曆不是普通視窗，直接阻止這個選單。 */
   mainWindow.on('system-context-menu', (event) => {
     event.preventDefault();
   });
 
-  /* 钉选状态下窗口失焦（点击外部、Alt+Tab）后立即恢复严格置顶，
-     不改变不透明度，也不依赖下一次鼠标事件。 */
+  /* 釘選狀態下視窗失焦（點擊外部、Alt+Tab）後立即恢復嚴格置頂，
+     不改變不透明度，也不依賴下一次滑鼠事件。 */
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     /* If focus moved to the toolbar popup, keep it; otherwise collapse it. */
@@ -493,7 +493,7 @@ function createMainWindow() {
     }
     const s = loadSettings();
     const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
-    /* 「永不触发」且未钉选时，窗口失焦后显式压回下层，避免点击本体后卡在前景。 */
+    /* 「永不觸發」且未釘選時，視窗失焦後顯式壓回下層，避免點擊本體後卡在前景。 */
     if (!s.alwaysOnTop && revealMode === 'none') lowerMainWindow();
     reassertPinnedTopmost();
     modifierState = { ctrl: false, alt: false };
@@ -602,7 +602,7 @@ function resetMainWindowPosition() {
   }
 }
 
-/* 钉选/边缘唤醒统一使用更严格的置顶层，避免被普通窗口或 Alt+Tab 切换覆盖 */
+/* 釘選/邊緣喚醒統一使用更嚴格的置頂層，避免被普通視窗或 Alt+Tab 切換覆蓋 */
 const STRICT_TOPMOST_LEVEL = 'screen-saver';
 
 let tempRaiseTimer = null;
@@ -687,8 +687,8 @@ function applyWindowState(_reason) {
   else if (tempRaised) next = 'tempRaise';
   else if (hoverReveal) next = 'hoverReveal';
 
-  /* modal 与 hoverReveal 也属于前台状态；退出时必须走下面的下沉分支，
-     否则关闭设置面板或取消钉选后，窗口会停留在前景而不下沉。 */
+  /* modal 與 hoverReveal 也屬於前台狀態；退出時必須走下面的下沉分支，
+     否則關閉設定面板或取消釘選後，視窗會停留在前景而不下沉。 */
   const wasTopmost = lastWindowState === 'pinned'
     || lastWindowState === 'edge'
     || lastWindowState === 'tempRaise'
@@ -712,7 +712,7 @@ function applyWindowState(_reason) {
   return next;
 }
 
-/* 将窗口限制在当前屏幕 workArea 内，避免启动时沿用旧显示器坐标 */
+/* 將視窗限制在目前螢幕 workArea 內，避免啟動時沿用舊顯示器座標 */
 function syncMainWindowWorkArea() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
@@ -726,7 +726,7 @@ function syncMainWindowWorkArea() {
   }
 }
 
-/* 启动时显式跑一遍完整状态机，确保与手动置顶一次后的窗口层级、透明度和边缘轮询一致 */
+/* 啟動時顯式跑一遍完整狀態機，確保與手動置頂一次後的視窗層級、透明度和邊緣輪詢一致 */
 function initializeMainWindowRuntime(_reason = 'startup') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   syncMainWindowWorkArea();
@@ -769,7 +769,7 @@ function showMainWindow(raise = false) {
   }
 }
 
-/* 冷启动：托盘已建立后立即显示主窗口，但不抢当前焦点 */
+/* 冷啟動：托盤已建立後立即顯示主視窗，但不搶目前焦點 */
 function showMainWindowInactive() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindowShown && mainWindow.isVisible()) return;
@@ -940,7 +940,7 @@ function clearModalSettle() {
   }
 }
 
-/* modal 关闭完成后的统一退场：none 模式未钉选时直接回到底层 */
+/* modal 關閉完成後的統一退場：none 模式未釘選時直接回到底層 */
 function settleNoneModeAfterModal() {
   const s = loadSettings();
   if (modalDepth > 0 || s.alwaysOnTop
@@ -958,7 +958,7 @@ function settleNoneModeAfterModal() {
   lowerMainWindow();
 }
 
-/* none 模式的唯一降层出口：只在下一次事件循环确认指针确实在窗外时执行一次 */
+/* none 模式的唯一降層出口：只在下一次事件迴圈確認指標確實於窗外時執行一次 */
 function settleNoneMode(reason = 'none-settle') {
   clearNoneSettle();
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1008,7 +1008,7 @@ function setAlwaysOnTop(flag) {
   return Boolean(flag);
 }
 
-/* 子面板开启、失焦或焦点切换后，若仍处于钉选状态，再补一次严格置顶。 */
+/* 子面板開啟、失焦或焦點切換後，若仍處於釘選狀態，再補一次嚴格置頂。 */
 function reassertPinnedTopmost() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (!loadSettings().alwaysOnTop) return;
@@ -1157,7 +1157,7 @@ let edgeCueZone = '';
 let edgeCueSize = 0;
 let edgeTriggered = false;
 let edgeRestoreTimer = null;
-/* 主进程维护的修饰键状态：由主窗口 keydown/keyup/mousemove 同步，供边缘轮询判定 */
+/* 主進程維護的修飾鍵狀態：由主視窗 keydown/keyup/mousemove 同步，供邊緣輪詢判定 */
 let modifierState = { ctrl: false, alt: false };
 /* Pause edge reveal while dragging an event to avoid Ctrl conflicts. */
 let dragActive = false;
@@ -1249,7 +1249,7 @@ function restoreAfterEdge() {
   applyWindowState('edge-restore');
 }
 
-/* 边缘唤醒被停用、跨屏或显示器切换时，立即退出临时置顶状态 */
+/* 邊緣喚醒被停用、跨螢幕或顯示器切換時，立即退出臨時置頂狀態 */
 function resetEdgeState(reason) {
   edgeHoverAt = 0;
   edgeTriggered = false;
@@ -1294,7 +1294,7 @@ function edgeRevealTick() {
     }
   }
 
-  /* 只有「鼠标移入」模式允许边缘唤醒；永不触发模式直接清空唤醒状态。 */
+  /* 只有「滑鼠移入」模式允許邊緣喚醒；永不觸發模式直接清空喚醒狀態。 */
   if (triggerMode !== 'hover') {
     setEdgeCue(false);
     pointerInEdge = false;
@@ -1310,7 +1310,7 @@ function edgeRevealTick() {
 
   const zones = edgeZonesOf(a);
   const rawSize = Number(a.edgeTriggerSize) || 0;
-  /* 提示带与命中带固定在 4~24px，避免设定值与实际热区不一致。 */
+  /* 提示帶與命中帶固定在 4~24px，避免設定值與實際熱區不一致。 */
   const size = rawSize > 0 ? Math.max(4, Math.min(24, rawSize)) : 0;
   if (!zones.length || size <= 0) {
     setEdgeCue(false);
@@ -1341,7 +1341,7 @@ function edgeRevealTick() {
     setEdgeCue(false);
     pointerInEdge = false;
     edgeHoverAt = 0;
-    /* 游标离开边缘带，但只要还在行事历窗口内，就维持 edge 临时置顶 */
+    /* 游標離開邊緣帶，但只要還在行事曆視窗內，就維持 edge 臨時置頂 */
     if (insideWindow && edgeActive) {
       clearTimeout(edgeRestoreTimer);
       edgeRestoreTimer = null;
@@ -1355,7 +1355,7 @@ function edgeRevealTick() {
     }
     return;
   }
-  /* 命中热区但修饰键条件未满足：只收起提示，不唤醒。 */
+  /* 命中熱區但修飾鍵條件未滿足：只收起提示，不喚醒。 */
   if (!modsOk) {
     setEdgeCue(false);
     pointerInEdge = false;
@@ -1911,7 +1911,7 @@ function parseIcsDate(value, tzid) {
 function parseIcsTriggerMinutes(value) {
   const v = String(value || '').trim();
   if (!v) return null;
-  /* 只处理事件开始前的负向触发，例如 -PT15M、-P1D、-P1W */
+  /* 只處理事件開始前的負向觸發，例如 -PT15M、-P1D、-P1W */
   const m = /^-P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/.exec(v);
   if (!m) return null;
   const total = Number(m[1] || 0) * 10080
@@ -2786,7 +2786,7 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
   const start = hasStart ? (allDay ? startObj.date : startObj.dateTime) : (existing && existing.start);
   const end = hasEnd ? (allDay ? endObj.date : endObj.dateTime) : (existing && existing.end);
   if (!start || !end) return { ok: false, error: '缺少開始或結束時間' };
-  /* 拖曳或局部更新只带 start/end 时保留既有 SUMMARY；新建事件才使用空标题。 */
+  /* 拖曳或局部更新只帶 start/end 時保留既有 SUMMARY；新建事件才使用空標題。 */
   const summary = body.summary === undefined
     ? (existing ? String(existing.summary || existing.title || '') : '')
     : String(body.summary || '');
@@ -3199,7 +3199,7 @@ ipcMain.handle('win:reveal', (_e, on, mods, explicit) => {
   if (modalDepth > 0) return windowState;
   const s = loadSettings();
   const revealMode = normalizeRevealMode(s.appearance && s.appearance.revealMode);
-  /* 「永不触发」模式不允许任何 hover / 修饰键路径把窗口上浮。 */
+  /* 「永不觸發」模式不允許任何 hover / 修飾鍵路徑把視窗上浮。 */
   if (revealMode === 'none') {
     clearTimeout(edgeRestoreTimer);
     edgeRestoreTimer = null;
@@ -3207,18 +3207,18 @@ ipcMain.handle('win:reveal', (_e, on, mods, explicit) => {
     hoverReveal = false;
     pointerInEdge = false;
     applyWindowState('reveal-disabled');
-    /* 不在鼠标事件里直接降层，交给 pointer-leave 做一次确认后的收敛 */
+    /* 不在滑鼠事件裡直接降層，交給 pointer-leave 做一次確認後的收斂 */
     if (!on) scheduleNoneSettle('reveal-disabled');
     return windowState;
   }
   if (on) {
-    /* 修饰键统一由主进程判定；Ctrl 与 Alt 同时勾选时为 AND 条件 */
+    /* 修飾鍵統一由主進程判定；Ctrl 與 Alt 同時勾選時為 AND 條件 */
     const required = s.appearance.revealMods || {};
     const held = mods && typeof mods === 'object' ? mods : {};
     if ((required.ctrl && !held.ctrl) || (required.alt && !held.alt)) return windowState;
   }
   if (!on) {
-    /* 点击明确关闭时，立即退出边缘唤醒，不再等待 280ms 的移出延迟 */
+    /* 點擊明確關閉時，立即退出邊緣喚醒，不再等待 280ms 的移出延遲 */
     if (explicit) {
       clearTimeout(edgeRestoreTimer);
       edgeRestoreTimer = null;
@@ -3309,7 +3309,7 @@ ipcMain.handle('win:modal', (_e, on) => {
     clearModalSettle();
     modalTransitionUntil = Date.now() + 450;
     const s = loadSettings();
-    /* 记录进场前是否为未钉选 + none；退场仍以当前设置为准 */
+    /* 記錄進場前是否為未釘選 + none；退場仍以目前設定為準 */
     raisedForModal = !s.alwaysOnTop
       && normalizeRevealMode(s.appearance && s.appearance.revealMode) === 'none';
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -3326,7 +3326,7 @@ ipcMain.handle('win:modal', (_e, on) => {
     const s = loadSettings();
     const a = s.appearance || {};
     const revealMode = normalizeRevealMode(a.revealMode);
-    /* 关闭后的短宽限内不降层，避免跨视窗点击的 blur/pointer-leave 抢先下沉 */
+    /* 關閉後的短寬限內不降層，避免跨視窗點擊的 blur/pointer-leave 搶先下沉 */
     if (Date.now() < modalTransitionUntil) {
       clearModalSettle();
       const wait = Math.max(0, modalTransitionUntil - Date.now()) + 20;
@@ -3364,7 +3364,7 @@ ipcMain.handle('win:modal', (_e, on) => {
         clearTimeout(tempRaiseTimer);
         lowerAfter = !s.alwaysOnTop;
       }
-      /* none 模式未钉选：关完即下沉，不要求滑鼠先移出视窗 */
+      /* none 模式未釘選：關完即下沉，不要求滑鼠先移出視窗 */
       if (raisedForModal && !s.alwaysOnTop && revealMode === 'none') lowerAfter = true;
     }
     edgeBeforeModal = false;
@@ -3397,7 +3397,7 @@ ipcMain.handle('win:setBounds', (_e, { x, y, width, height }) => {
 });
 ipcMain.handle('win:getBounds', () => (mainWindow ? mainWindow.getBounds() : null));
 ipcMain.handle('win:alwaysOnTop', (_e, flag) => setAlwaysOnTop(flag));
-/* 渲染端同步目前 Ctrl/Alt 状态，供主进程边缘轮询使用 */
+/* 渲染端同步目前 Ctrl/Alt 狀態，供主進程邊緣輪詢使用 */
 ipcMain.on('win:modifiers', (_e, mods) => {
   modifierState = {
     ctrl: Boolean(mods && mods.ctrl),
@@ -3664,7 +3664,7 @@ app.whenReady().then(() => {
   });
   createTray();
   initializeMainWindowRuntime('startup');
-  /* ready-to-show 正常会立即显示；若渲染进程延迟或窗口未映射，1.5 秒后兜底显示 */
+  /* ready-to-show 正常會立即顯示；若渲染進程延遲或視窗未映射，1.5 秒後兜底顯示 */
   setTimeout(() => {
     if (!mainWindowShown && mainWindow && !mainWindow.isDestroyed()) showMainWindowInactive();
   }, 1500);
