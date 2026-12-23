@@ -16,7 +16,8 @@ window.CW.api = (function () {
     localFile: '',
     localConfigured: false,
     lastSync: null,
-    rangeCache: new Map()   // key -> events
+    rangeCache: new Map(),  // key -> events
+    rangeRequestSeq: 0
   };
 
   /* 來源路由：只有選定來源不可用時才降級到本地日曆；本地也不可用即視為無來源 */
@@ -255,13 +256,18 @@ window.CW.api = (function () {
       return Array.isArray(res && res.events) ? res.events : [];
     }
     if (store.route !== 'google') return [];
+    const requestSeq = isCurrent ? ++store.rangeRequestSeq : 0;
+    const routeAtStart = store.route;
     if (!store.calendars.length) await loadCalendars();
-    return (await window.api.gcal.events({
+    if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
+    const events = (await window.api.gcal.events({
       timeMin: timeMin.toISOString(),
       timeMax: timeMax.toISOString(),
       calendarIds: selectedIds(),
       maxPages: maxPages || 10
     })) || [];
+    if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
+    return events;
   }
 
   /* 載入目前檢視範圍 */

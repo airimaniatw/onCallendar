@@ -343,12 +343,14 @@ window.CW.editor = (function () {
         ? (Array.isArray(ev.recurrence) ? ev.recurrence.slice() : [String(ev.recurrence)])
         : null,
       repeatRemoved: false,
+      recurrenceTouched: false,
       reminders: ev && ev.reminders && Array.isArray(ev.reminders.overrides)
         ? ev.reminders.overrides.map((o) => alertFromMinutes(o.minutes, ev))
         : []
     };
     /* 既有事件若沿用 Google 預設提醒，未動過就維持 useDefault；新建事件則預設不提醒 */
     state.remindersTouched = !ev || Boolean(ev.reminders && ev.reminders.useDefault === false);
+    const touchRecurrence = () => { state.recurrenceTouched = true; };
 
     const forcedReadOnly = Boolean(opts.readOnly);
     let readOnly = forcedReadOnly;
@@ -590,6 +592,7 @@ window.CW.editor = (function () {
       const b = h('button', { class: 'wchip' + (state.byDay.includes(k) ? ' on' : ''), type: 'button', text: lb });
       b.addEventListener('click', () => {
         if (b.disabled) return;
+        touchRecurrence();
         byDayTouched = true;
         if (state.byDay.includes(k)) state.byDay = state.byDay.filter((x) => x !== k);
         else state.byDay.push(k);
@@ -620,6 +623,7 @@ window.CW.editor = (function () {
       repWd.appendChild(o);
     });
     repNth.addEventListener('change', () => {
+      touchRecurrence();
       nthTouched = true;
       state.nth = Number(repNth.value);
       statusErr = '';
@@ -627,6 +631,7 @@ window.CW.editor = (function () {
       refreshStatus();
     });
     repWd.addEventListener('change', () => {
+      touchRecurrence();
       nthTouched = true;
       state.weekday = repWd.value;
       statusErr = '';
@@ -646,6 +651,7 @@ window.CW.editor = (function () {
       repNever.checked = false;
       syncRep();
       PK.datePicker(repUntil, state.until || state.startDate, (v) => {
+        touchRecurrence();
         state.until = v;
         state.endType = 'until';
         repUntilVal.textContent = v;
@@ -665,6 +671,7 @@ window.CW.editor = (function () {
     repCount.placeholder = T.count || '次數';
     repCount.addEventListener('click', () => {
       if (repCount.disabled || repNone.checked || state.endType === 'count') return;
+      touchRecurrence();
       state.endType = 'count';
       state.until = '';
       repNever.checked = false;
@@ -674,6 +681,7 @@ window.CW.editor = (function () {
     });
     repCount.value = state.endType === 'count' ? String(state.count || '') : '';
     repCount.addEventListener('input', () => {
+      touchRecurrence();
       if (repCount.value === '') {
         state.endType = 'never';
         state.count = 10;
@@ -700,6 +708,7 @@ window.CW.editor = (function () {
     const repNeverLab = h('label', { class: 'check-line', for: 'rep-never' },
       repNever, h('span', { text: T.repeatForever || '不斷重複' }));
     repNever.addEventListener('change', () => {
+      touchRecurrence();
       if (repNever.checked) {
         state.endType = 'never';
       } else {
@@ -878,6 +887,7 @@ window.CW.editor = (function () {
     }
 
     repType.addEventListener('change', () => {
+      touchRecurrence();
       const t = repType.value;
       const prev = lastRepeatFreq;
       lastRepeatFreq = t;
@@ -910,6 +920,7 @@ window.CW.editor = (function () {
     });
 
     repNum.addEventListener('input', () => {
+      touchRecurrence();
       state.interval = Math.max(1, Math.min(99, Number(repNum.value) || 1));
       if (customDraft) customDraft.interval = state.interval;
       statusErr = '';
@@ -917,6 +928,7 @@ window.CW.editor = (function () {
       refreshStatus();
     });
     repUnit.addEventListener('change', () => {
+      touchRecurrence();
       state.customFreq = unitCodeOf(repUnit.value);
       /* 自訂週期切到「週」且尚未選星期時，預設選開始日的星期，避免 chips 全暗。 */
       if (state.customFreq === 'WEEKLY' && !state.byDay.length && state.startDate) {
@@ -930,6 +942,7 @@ window.CW.editor = (function () {
       refreshStatus();
     });
     repNone.addEventListener('change', () => {
+      touchRecurrence();
       state.repeatRemoved = Boolean(repNone.checked);
       if (repNone.checked) {
         state.freq = 'none';
@@ -1434,6 +1447,7 @@ window.CW.editor = (function () {
         values: state,
         body: toBody(state, { includeRecurrence: saveScope !== 'instance' }),
         saveScope,
+        recurrenceTouched: Boolean(state.recurrenceTouched),
         fromCopy: Boolean(opts.copyMode)
       });
     });

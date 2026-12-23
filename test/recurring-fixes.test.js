@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const appSource = fs.readFileSync(path.join(root, 'src/renderer/app.js'), 'utf8');
 const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 const apiSource = fs.readFileSync(path.join(root, 'src/renderer/api.js'), 'utf8');
+const editorSource = fs.readFileSync(path.join(root, 'src/renderer/editor.js'), 'utf8');
 
 function matchBrace(source, brace) {
   let depth = 0;
@@ -24,7 +25,7 @@ function matchBrace(source, brace) {
 function extractFunction(source, name) {
   const marker = `function ${name}(`;
   const fnAt = source.indexOf(marker);
-  assert.ok(fnAt >= 0, `找不到函数 ${name}`);
+  assert.ok(fnAt >= 0, `找不到函式 ${name}`);
   const asyncAt = source.lastIndexOf('async ', fnAt);
   const start = asyncAt >= 0 && asyncAt + 6 === fnAt ? asyncAt : fnAt;
   const brace = source.indexOf('{', start);
@@ -45,12 +46,14 @@ const dateUtils = {
   ymd: (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
   addDays: (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n),
   toDate: (v) => (v instanceof Date ? new Date(v) : new Date(v)),
+  localTimeZone: () => 'Asia/Taipei',
   daysBetween: (a, b) => Math.round((new Date(b.getFullYear(), b.getMonth(), b.getDate()) - new Date(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000),
   startOfDay: (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
 };
 
-function loadAppHelpers(names, exportName) {
+function loadAppHelpers(names, exportName, extra = {}) {
   const context = {
+    ...extra,
     DU: dateUtils,
     P: {
       parseRRule: (line) => {
@@ -104,6 +107,65 @@ function loadAppHelpers(names, exportName) {
   };
   vm.createContext(context);
   vm.runInContext(`${names.map((name) => extractFunction(appSource, name)).join('\n')}\nthis.fn = ${exportName};`, context);
+  return context.fn;
+}
+
+function extractEditorFunction(source, name) {
+  const marker = `function ${name}(`;
+  const fnAt = source.indexOf(marker);
+  assert.ok(fnAt >= 0, `找不到函式 ${name}`);
+  const paramsAt = source.indexOf('(', fnAt);
+  let depth = 0;
+  let i = paramsAt;
+  for (; i < source.length; i += 1) {
+    if (source[i] === '(') depth += 1;
+    else if (source[i] === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        i += 1;
+        break;
+      }
+    }
+  }
+  const brace = source.indexOf('{', i);
+  return source.slice(fnAt, matchBrace(source, brace) + 1);
+}
+
+function loadEditorHelpers(names, exportName) {
+  const parser = {
+    buildRRule: (opts) => {
+      if (!opts || !opts.freq || opts.freq === 'none') return null;
+      const parts = [];
+      const freq = String(opts.freq).toUpperCase();
+      if (freq === 'WEEKLY') {
+        parts.push('FREQ=WEEKLY');
+        if (opts.byDay && opts.byDay.length) parts.push(`BYDAY=${opts.byDay.join(',')}`);
+      } else if (freq === 'MONTHLYNTH') {
+        parts.push('FREQ=MONTHLY', `BYDAY=${Number(opts.nth) || 1}${opts.weekday || 'MO'}`);
+      } else if (freq === 'MONTHLYLAST') {
+        parts.push('FREQ=MONTHLY', `BYDAY=-1${opts.weekday || 'MO'}`);
+      } else if (freq === 'MONTHLY') {
+        parts.push('FREQ=MONTHLY');
+        if (opts.byMonthDay) parts.push(`BYMONTHDAY=${opts.byMonthDay}`);
+      } else if (freq === 'YEARLY') {
+        parts.push('FREQ=YEARLY');
+        if (opts.byMonth) parts.push(`BYMONTH=${Number(opts.byMonth)}`);
+        if (opts.byMonthDay) parts.push(`BYMONTHDAY=${Number(opts.byMonthDay)}`);
+      } else {
+        parts.push(`FREQ=${freq}`);
+      }
+      if (Number(opts.interval) > 1) parts.push(`INTERVAL=${opts.interval}`);
+      if (opts.endType === 'count' && Number(opts.count) > 0) {
+        parts.push(`COUNT=${Math.min(Number(opts.count), 999)}`);
+      } else if (opts.endType === 'until' && opts.until) {
+        parts.push(`UNTIL=${String(opts.until).replace(/-/g, '')}`);
+      }
+      return `RRULE:${parts.join(';')}`;
+    }
+  };
+  const context = { DU: dateUtils, P: parser };
+  vm.createContext(context);
+  vm.runInContext(`${names.map((name) => extractEditorFunction(editorSource, name)).join('\n')}\nthis.fn = ${exportName};`, context);
   return context.fn;
 }
 
@@ -370,4 +432,69 @@ test('本地 future 拆分在切點無法反算時給出明確中止提示', () 
     recurrenceId: '2026-12-29T09:00:00',
     recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
   }, '2026-12-29T09:00:00'), /COUNT 無法精準對齊/);
+});
+
+test('Editor toBody 與 doUpdate future 拆分整合：保留 BYMONTHDAY=29 與剩餘 COUNT', async () => {
+  const toBody = loadEditorHelpers(['recurrenceExtras', 'toBody'], 'toBody');
+  const body = toBody({
+    title: '#5',
+    location: '',
+    description: '',
+    allDay: false,
+    startDate: '2026-12-29',
+    startTime: '09:00',
+    endDate: '2026-12-29',
+    endTime: '10:00',
+    calendarId: 'local',
+    freq: 'monthly',
+    interval: 1,
+    byDay: [],
+    nth: 1,
+    weekday: 'MO',
+    byMonth: 12,
+    byMonthDay: 29,
+    endType: 'count',
+    count: 10,
+    until: '',
+    customFreq: 'WEEKLY',
+    recurrenceTouched: false
+  }, { includeRecurrence: true });
+  assert.equal(body.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=29;COUNT=10');
+
+  const captured = [];
+  const doUpdate = loadAppHelpers([
+    'isFirstOccurrence', 'localSeriesCut', 'localRuleForStart', 'withLocalRule',
+    'splitLocalRuleExtras', 'countLocalExtraDates', 'localNthWeekday', 'localRuleDates',
+    'truncateLocalSeries', 'newLocalUid', 'localEventSnapshot', 'localMasterSnapshot',
+    'eventActionKey', 'actionLabel', 'assertApiOk', 'doUpdate'
+  ], 'doUpdate', {
+    window: { api: { local: { split: async (payload) => { captured.push(payload); return { ok: true }; } } } },
+    API: { store: { events: [], sourceType: 'local' }, clearRangeCache: () => {} },
+    refreshEvents: async () => {},
+    pushUndo: () => {},
+    setStatus: () => {},
+    setReceiptStatus: () => {},
+    clearSyncHintForError: () => {},
+    T: {}
+  });
+
+  await doUpdate({
+    sourceType: 'local',
+    key: 'local',
+    id: 'ics:local-series',
+    uid: 'local-series',
+    recurringEventId: 'local-series',
+    title: '#5',
+    allDay: false,
+    start: '2026-12-29T09:00:00',
+    end: '2026-12-29T10:00:00',
+    masterStart: '2026-11-30T09:00:00',
+    masterEnd: '2026-11-30T10:00:00',
+    recurrenceId: '2026-12-30T09:00:00.000Z',
+    recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=10']
+  }, body, 'future', false);
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].masterRecurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=30;COUNT=1');
+  assert.equal(captured[0].create.recurrence[0], 'RRULE:FREQ=MONTHLY;BYMONTHDAY=29;COUNT=9');
 });
