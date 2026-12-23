@@ -317,37 +317,60 @@
     if (!startDate) return incomplete('找不到系列開始時間，無法查詢完整例外');
     const rule = P.parseRRule(master.recurrence);
     if (!rule) return incomplete('無法解析重複規則，已中止刪除');
-    let endDate = null;
-    const untilText = String(rule.until || "").replace(/[^0-9]/g, "").slice(0, 8);
-    if (untilText.length === 8) {
-      endDate = new Date(Number(untilText.slice(0, 4)), Number(untilText.slice(4, 6)) - 1, Number(untilText.slice(6, 8)));
+
+    let endTimeMax = null;
+    const untilText = String(rule.until || "").replace(/\s+/g, '');
+    const untilMatch = /^(\d{4})-?(\d{2})-?(\d{2})(?:T(\d{2}):?(\d{2}):?(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(untilText);
+    if (untilMatch) {
+      const [, y, mo, d, hh, mi, ss, zone] = untilMatch;
+      if (!hh) {
+        endTimeMax = new Date(Number(y), Number(mo) - 1, Number(d), 23, 59, 59, 999);
+      } else if (zone === 'Z') {
+        endTimeMax = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(hh), Number(mi), Number(ss)) + 1);
+      } else if (zone) {
+        const normalizedZone = zone.replace(':', '');
+        const sign = normalizedZone[0] === '+' ? 1 : -1;
+        const offsetMinutes = sign * (Number(normalizedZone.slice(1, 3)) * 60 + Number(normalizedZone.slice(3, 5)));
+        endTimeMax = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(hh), Number(mi), Number(ss)) - offsetMinutes * 60000 + 1);
+      } else {
+        endTimeMax = new Date(Number(y), Number(mo) - 1, Number(d), Number(hh), Number(mi), Number(ss) + 1);
+      }
     }
-    if (!endDate && rule.endType === 'count') {
+    if (!endTimeMax && rule.endType === 'count') {
       const count = Math.max(1, Number(rule.count) || 1);
       const dates = localRuleDates(rule, startDate, Boolean(master.allDay), count + 1);
       const last = dates[dates.length - 1];
       if (!last) return incomplete('無法計算系列結束日，已中止刪除');
-      endDate = DU.parseYmd(String(last).slice(0, 10));
+      const lastDate = DU.parseYmd(String(last).slice(0, 10));
+      endTimeMax = new Date(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate(), 23, 59, 59, 999);
     }
-    if (!endDate) {
-      return incomplete('此系列沒有結束日期，查詢範圍無法保證涵蓋全系列例外，已中止刪除');
+    if (!endTimeMax) {
+      return incomplete('此系列沒有可確認的結束邊界，查詢範圍無法保證涵蓋全系列例外，已中止刪除');
     }
+
     const maxPages = 20;
-    const pageSize = 2500;
     try {
       const fetched = await window.api.gcal.events({
         timeMin: DU.startOfDay(startDate).toISOString(),
-        timeMax: new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 23, 59, 59, 999).toISOString(),
+        timeMax: endTimeMax.toISOString(),
         calendarIds: [calendarId],
-        maxPages
+        maxPages,
+        withMeta: true
       });
       const fetchedEvents = Array.isArray(fetched)
         ? fetched
         : (fetched && Array.isArray(fetched.events) ? fetched.events : null);
       if (!fetchedEvents) return incomplete('系列例外查詢回傳格式不完整，已中止刪除');
-      const pageIncomplete = Array.isArray(fetched)
-        ? fetched.length >= maxPages * pageSize
-        : Boolean(fetched.nextPageToken || fetched.truncated || fetched.exceededMaxPages || fetched.complete === false);
+      const hasPageMeta = Boolean(fetched && !Array.isArray(fetched)
+        && ('incomplete' in fetched || 'hasMorePages' in fetched
+          || 'truncated' in fetched || 'complete' in fetched || 'nextPageToken' in fetched));
+      if (!hasPageMeta) {
+        return incomplete('系列例外查詢缺少分頁完成旗標，無法確認已完整，已中止刪除');
+      }
+      const pageIncomplete = Boolean(
+        fetched.incomplete || fetched.hasMorePages || fetched.truncated
+        || fetched.complete === false || fetched.nextPageToken
+      );
       if (pageIncomplete) return incomplete('系列例外查詢分頁未完成，已中止刪除');
       const merged = new Map();
       [...loaded, ...fetchedEvents].forEach((item) => {

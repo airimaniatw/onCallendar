@@ -1808,6 +1808,7 @@ function colorOf(calendarId) {
 async function listEventsPaged(calId, timeMin, timeMax, maxPages, accountId) {
   const out = [];
   let pageToken = null;
+  let incomplete = false;
   for (let i = 0; i < maxPages; i++) {
     const q = new URLSearchParams({
       timeMin,
@@ -1820,9 +1821,13 @@ async function listEventsPaged(calId, timeMin, timeMax, maxPages, accountId) {
     const data = await gfetch(`/calendars/${encodeURIComponent(calId)}/events?${q.toString()}`, {}, accountId);
     out.push(...(data.items || []));
     pageToken = data.nextPageToken;
-    if (!pageToken) break;
+    if (!pageToken) {
+      incomplete = false;
+      break;
+    }
+    incomplete = i === maxPages - 1;
   }
-  return out;
+  return { events: out, incomplete, hasMorePages: Boolean(pageToken), nextPageToken: pageToken || null };
 }
 
 /* ==================================================================
@@ -2483,7 +2488,7 @@ ipcMain.handle('gcal:selectCalendars', (_e, keys) => {
 });
 
 ipcMain.handle('gcal:events', async (_e, payload = {}) => {
-  const { timeMin, timeMax, calendarIds, maxPages } = payload;
+  const { timeMin, timeMax, calendarIds, maxPages, withMeta } = payload;
   if (!calendarCache.length) await fetchCalendars();
 
   /* 空陣列代表使用者主動取消全部勾選，不可 fallback 成全顯示 */
@@ -2491,14 +2496,29 @@ ipcMain.handle('gcal:events', async (_e, payload = {}) => {
     ? calendarIds.map((k) => calendarByKey(k)).filter(Boolean)
     : calendarCache.filter((c) => c.selected !== false);
 
-  const batches = await Promise.all(wanted.map(async (cal) => {
-    const items = await listEventsPaged(cal.id, timeMin, timeMax, maxPages || 10, cal.accountId);
-    return items
-      .filter((it) => it.status !== 'cancelled')
-      .map((it) => normalizeEvent(it, cal.id, cal.color, cal.accountId));
+  const pages = await Promise.all(wanted.map(async (cal) => {
+    const page = await listEventsPaged(cal.id, timeMin, timeMax, maxPages || 10, cal.accountId);
+    return {
+      events: page.events
+        .filter((it) => it.status !== 'cancelled')
+        .map((it) => normalizeEvent(it, cal.id, cal.color, cal.accountId)),
+      incomplete: Boolean(page.incomplete),
+      hasMorePages: Boolean(page.hasMorePages),
+      nextPageToken: page.nextPageToken || null
+    };
   }));
 
-  return batches.flat();
+  const events = pages.flatMap((page) => page.events);
+  if (withMeta) {
+    const next = pages.find((page) => page.nextPageToken);
+    return {
+      events,
+      incomplete: pages.some((page) => page.incomplete),
+      hasMorePages: pages.some((page) => page.hasMorePages),
+      nextPageToken: next ? next.nextPageToken : null
+    };
+  }
+  return events;
 });
 
 /* 事件寫入：前端傳複合 key（accountId::calendarId）或舊式 calendarId */
