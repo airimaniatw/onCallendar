@@ -711,3 +711,40 @@ test('parseRRule 保留自訂 1 天/1 週並解析完整欄位', () => {
   assert.equal(P.parseRRule('RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO').freq, 'custom');
   assert.equal(P.parseRRule('RRULE:FREQ=WEEKLY;BYDAY=MO').freq, 'weekly');
 });
+
+
+test('buildRRule -> parseRRule 往返保留自訂與預設頻率', () => {
+  const context = { window: {} };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/renderer/parser.js'), 'utf8'), context);
+  const P = context.window.CW.parser;
+
+  const customDay = P.buildRRule({ freq: 'custom', customFreq: 'DAILY', interval: 1, byDay: [], endType: 'never' });
+  assert.equal(customDay, 'RRULE:FREQ=DAILY;INTERVAL=1');
+  const customDayParsed = P.parseRRule(customDay);
+  assert.equal(customDayParsed.freq, 'custom');
+  assert.equal(customDayParsed.customFreq, 'DAILY');
+  assert.equal(customDayParsed.interval, 1);
+
+  const customWeek = P.buildRRule({ freq: 'custom', customFreq: 'WEEKLY', interval: 1, byDay: ['MO'], endType: 'never' });
+  assert.equal(customWeek, 'RRULE:FREQ=WEEKLY;BYDAY=MO;INTERVAL=1');
+  const customWeekParsed = P.parseRRule(customWeek);
+  assert.equal(customWeekParsed.freq, 'custom');
+  assert.equal(customWeekParsed.customFreq, 'WEEKLY');
+  assert.equal(customWeekParsed.interval, 1);
+  assert.equal(customWeekParsed.byDay.join(','), 'MO');
+
+  const daily = P.buildRRule({ freq: 'daily', interval: 1, byDay: [], endType: 'never' });
+  assert.equal(daily, 'RRULE:FREQ=DAILY');
+  assert.equal(P.parseRRule(daily).freq, 'daily');
+
+  const weekly = P.buildRRule({ freq: 'weekly', interval: 1, byDay: ['MO'], endType: 'never' });
+  assert.equal(weekly, 'RRULE:FREQ=WEEKLY;BYDAY=MO');
+  assert.equal(P.parseRRule(weekly).freq, 'weekly');
+
+  const count = P.buildRRule({ freq: 'custom', customFreq: 'DAILY', interval: 1, byDay: [], endType: 'count', count: 5 });
+  assert.equal(count, 'RRULE:FREQ=DAILY;INTERVAL=1;COUNT=5');
+  const countParsed = P.parseRRule(count);
+  assert.equal(countParsed.endType, 'count');
+  assert.equal(countParsed.count, 5);
+});

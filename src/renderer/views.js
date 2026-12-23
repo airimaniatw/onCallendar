@@ -9,33 +9,42 @@ window.CW.views = (function () {
   const T = window.CW.t;
 
   /* 週數欄寬度：跟著字級走，不再用固定像素硬撐 */
-  const WEEKNO_W = 'calc(2em + 6px)';
+  const WEEKNO_W = 'calc(4.4em + 8px)';
 
-  function weekColumns(showWeekNumbers) {
-    return showWeekNumbers
+  function weekColumns(showWeekNumbers, mode) {
+    return showWeekNumbers || mode === 'week'
       ? `${WEEKNO_W} repeat(7, minmax(0, 1fr))`
       : 'repeat(7, minmax(0, 1fr))';
   }
 
-  /* 週檢視的垂直時段分區 */
+  /* 週檢視的垂直時段分區：四段共用同一組列高 */
+  const SECTION_RATIOS = {
+    allday: 0.20,
+    morning: 0.25,
+    afternoon: 0.25,
+    evening: 0.25
+  };
   const SECTIONS = [
-    { key: 'allday', labelKey: 'sectionAllday' },
-    { key: 'morning', label: '上午' },
-    { key: 'afternoon', label: '下午' },
-    { key: 'evening', label: '晚上' }
+    { key: 'allday', labelKey: 'sectionAllday', ariaKey: 'sectionAlldayAria' },
+    { key: 'morning', labelKey: 'sectionMorning', ariaKey: 'sectionMorningAria' },
+    { key: 'afternoon', labelKey: 'sectionAfternoon', ariaKey: 'sectionAfternoonAria' },
+    { key: 'evening', labelKey: 'sectionEvening', ariaKey: 'sectionEveningAria' }
   ];
 
   function weekdayRow(container, weekStartsOn, showWeekNumbers, mode, days) {
     container.innerHTML = '';
-    container.style.gridTemplateColumns = weekColumns(showWeekNumbers);
+    container.style.gridTemplateColumns = weekColumns(showWeekNumbers, mode);
 
-    if (showWeekNumbers) {
+    if (showWeekNumbers || mode === 'week') {
       const w = document.createElement('div');
       w.className = 'wd weekno';
-      /* 週檢視把週數放在表頭第一格，左側時段軸只留「全天／上午／下午／晚上」 */
-      w.textContent = mode === 'week' && days && days.length
-        ? `W${DU.isoWeek(days[0])}`
-        : T.weekNo;
+      /* 週檢視把週數放在表頭第一格，左側時段軸只留「全日／上午／下午／晚上」 */
+      if (mode === 'week' && days && days.length) {
+        w.textContent = showWeekNumbers ? `W${DU.isoWeek(days[0])}` : '';
+        if (!showWeekNumbers) w.setAttribute('aria-hidden', 'true');
+      } else {
+        w.textContent = T.weekNo;
+      }
       container.appendChild(w);
     }
 
@@ -360,9 +369,7 @@ window.CW.views = (function () {
   function sectionOf(ev) {
     if (ev.allDay) return 'allday';
     const s = DU.toDate(ev.start, false);
-    const e = DU.toDate(ev.end, false);
     if (!s) return 'allday';
-    if (e && DU.daysBetween(s, e) >= 1) return 'allday'; // 跨多日
     const h = s.getHours();
     if (h < 12) return 'morning';
     if (h < 18) return 'afternoon';
@@ -533,7 +540,13 @@ window.CW.views = (function () {
       return timeOf(a) - timeOf(b);
     });
 
-    const shown = filtered.slice(0, limit);
+    const shown = filtered.filter((ev) => {
+      const sp = eventSpan(ev);
+      if (!sp || !sp.multi || !dayKey || !days) return true;
+      const startKey = DU.ymd(sp.start);
+      /* 視圖內的跨日行程只在起始日繪製一次；起始日不在本視圖時保留，避免整條消失。 */
+      return days.some((d) => DU.ymd(d) === startKey) ? startKey === dayKey : true;
+    }).slice(0, limit);
     for (const ev of shown) {
       const sp = eventSpan(ev);
       const el = eventEl(ev, settings, handlers, dim, sp);
@@ -562,20 +575,28 @@ window.CW.views = (function () {
     return box;
   }
 
-  function renderWeekAxis(days, v, secRows) {
+  function renderWeekAxis() {
     const axis = document.createElement('div');
     axis.className = 'cell week-axis';
 
-    /* 週數已移到表頭第一格，這裡直接從「全天」開始，四段各佔完整高度 */
+    /* 週數已移到表頭第一格；補一個與日期列同高的空白頭，讓四段列線與右側格子對齊 */
+    const head = document.createElement('div');
+    head.className = 'wk-axis-head';
+    head.setAttribute('aria-hidden', 'true');
+    axis.appendChild(head);
+
     const body = document.createElement('div');
     body.className = 'wk-body';
-    if (secRows) body.style.gridTemplateRows = secRows;
     SECTIONS.forEach((sec) => {
       const secEl = document.createElement('div');
       secEl.className = `wk-sec sec-${sec.key}`;
       const lab = document.createElement('span');
       lab.className = 'wk-lab';
-      lab.textContent = T[sec.labelKey] || sec.labelKey;
+      const label = T[sec.labelKey] == null ? '' : String(T[sec.labelKey]);
+      const accessible = T[sec.ariaKey] == null ? (label || sec.key) : String(T[sec.ariaKey]);
+      lab.textContent = label;
+      lab.title = accessible;
+      lab.setAttribute('aria-label', accessible);
       secEl.appendChild(lab);
       body.appendChild(secEl);
     });
@@ -595,23 +616,12 @@ window.CW.views = (function () {
     closeMorePopover();
     gridEl.innerHTML = '';
     gridEl.classList.toggle('week-mode', isWeek);
-    gridEl.style.gridTemplateColumns = weekColumns(v.showWeekNumbers);
-
-    /* 週檢視：先看本週最多有幾條全天行程，讓時段軸與每天格子共用同一個全天區高度 */
-    let secRows = '';
-    if (isWeek) {
-      let maxAllday = 0;
-      days.forEach((d) => {
-        const n = (index.get(DU.ymd(d)) || []).filter((ev) => sectionOf(ev) === 'allday').length;
-        if (n > maxAllday) maxAllday = n;
-      });
-      secRows = `calc(${Math.max(1, maxAllday) * 20 + 8}px * var(--scale)) repeat(3, minmax(0, 1fr))`;
-    }
+    gridEl.style.gridTemplateColumns = weekColumns(v.showWeekNumbers, isWeek);
 
     const frag = document.createDocumentFragment();
 
-    /* 週檢視：左側時段軸（同時顯示週數） */
-    if (isWeek && v.showWeekNumbers) frag.appendChild(renderWeekAxis(days, v, secRows));
+    /* 週檢視：左側時段軸與右側 7 天格子共用同一組四段列高 */
+    if (isWeek) frag.appendChild(renderWeekAxis());
 
     days.forEach((day, i) => {
       const key = DU.ymd(day);
@@ -654,18 +664,25 @@ window.CW.views = (function () {
       if (isWeek) {
         const body = document.createElement('div');
         body.className = 'wk-body';
-        if (secRows) body.style.gridTemplateRows = secRows;
+        const scale = v.scale || 1;
+        const headH = (v.titleFont || 15) * scale * 1.35 + 1;
+        const bodyH = Math.max(0, gridEl.clientHeight - headH - 4);
+        const lineH = Math.max(1, (v.eventFont || 12) * scale * 1.45 + 2);
         SECTIONS.forEach((sec) => {
           const secEl = document.createElement('div');
           secEl.className = `wk-sec sec-${sec.key}`;
           const secList = list.filter((ev) => sectionOf(ev) === sec.key);
-          secEl.appendChild(buildEvents(secList, settings, handlers, secList.length, dimCell, key));
+          const sectionH = bodyH * SECTION_RATIOS[sec.key];
+          let limit = Math.max(1, Math.floor((sectionH - 2) / lineH));
+          /* 有溢位時保留一行給右下角的 +n 按鈕，避免按鈕被事件條擠出格子 */
+          if (secList.length > limit) limit = Math.max(1, limit - 1);
+          secEl.appendChild(buildEvents(secList, settings, handlers, limit, dimCell, key, days));
           body.appendChild(secEl);
         });
         cell.appendChild(body);
       } else {
         const limit = Math.max(1, maxEventsPerCell);
-        cell.appendChild(buildEvents(list, settings, handlers, limit, dimCell, key));
+        cell.appendChild(buildEvents(list, settings, handlers, limit, dimCell, key, days));
       }
 
       cell.addEventListener('click', (e) => {
