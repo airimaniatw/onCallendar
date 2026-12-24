@@ -57,3 +57,4 @@ BASELINE.md
 .vscode/
 npm-debug.log*
 onCallendar.json
+dist_release/
