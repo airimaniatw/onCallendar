@@ -225,6 +225,7 @@ window.CW.settings = (function () {
   }
 
   async function open(opts) {
+    opts = opts || {};
     const root = document.getElementById('modal-root');
     /* 防止非同步讀取設定期間重複開啟，導致主進程 modalDepth 只增不減 */
     if (settingsOpen || root.querySelector('.modal.settings')) return;
@@ -233,1796 +234,1807 @@ window.CW.settings = (function () {
     /* 先佔住 modal 狀態，避免非同步讀取期間跨視窗點擊把主視窗降層 */
     try { window.api.win.modal(true); } catch { /* ignore */ }
 
-    let s = await window.api.settings.get();
-    const notify = () => opts.onChanged && opts.onChanged(s);
-    const save = async (patch) => {
-      s = await window.api.settings.save(patch);
-      notify();
-      return s;
-    };
-
-    const calendarColorOf = (key, fallback) => {
-      const map = s.calendarColors && typeof s.calendarColors === 'object' ? s.calendarColors : {};
-      const custom = String(map[key] || '').trim();
-      if (/^#[0-9a-fA-F]{6}$/.test(custom)) return custom;
-      const base = String(fallback || '').trim();
-      if (/^#[0-9a-fA-F]{6}$/.test(base)) return base;
-      return document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF';
-    };
-
-    const auth = await window.api.auth.status();
-
+    let openedOk = false;
+    let mask = null;
+    let modal = null;
+    let paneWrap = null;
+    let tabBtns = null;
+    let TABS = null;
+    let activate = null;
+    let selLocale = null;
+    let closeSettings = null;
     let settingsKeyHandler = null;
-    let authStateOff = null;
-    let zoneWatch = null;
-    let closed = false;
-    const closeSettings = () => {
-      if (closed) return;
-      closed = true;
-      settingsOpen = false;
-      if (settingsKeyHandler) {
-        window.removeEventListener('keydown', settingsKeyHandler, true);
-        document.removeEventListener('keydown', settingsKeyHandler, true);
-        settingsKeyHandler = null;
-      }
-      if (zoneWatch) {
-        clearInterval(zoneWatch);
-        zoneWatch = null;
-      }
-      if (authStateOff) { authStateOff(); authStateOff = null; }
-      window.CW.pickers.closeAll();
-      root.innerHTML = '';
-      try { window.api.win.modal(false); } catch { /* ignore */ }
-    };
+    let authEl = null;
+    let restoreAuthHint = null;
 
-    /* ---------- 頁籤容器 ---------- */
-    const tabsBar = h('div', { class: 'set-tabs', role: 'tablist', 'aria-label': T.tabDisplay });
-    const paneWrap = h('div', { class: 'set-pane', tabindex: '-1' });
-
-    const panes = {};
-    const tabBtns = {};
-    const TABS = ['display', 'pinning', 'toolbar', 'hotkey', 'font', 'google', 'env'];
-    const TAB_LABELS = {
-      display: 'tabDisplay',
-      pinning: 'tabPinning',
-      toolbar: 'tabToolbar',
-      hotkey: 'tabHotkey',
-      font: 'tabFont',
-      google: 'tabGoogle',
-      env: 'tabEnv'
-    };
-
-    const activate = (key, focusTab = false) => {
-      try { window.CW.pickers.closeAll(); } catch { /* ignore */ }
-      const active = document.activeElement;
-      const focusWasInTabs = Boolean(active && tabsBar.contains(active));
-      const focusWasInPane = Boolean(active && paneWrap.contains(active));
-      Object.keys(panes).forEach((k) => { panes[k].hidden = k !== key; });
-      Object.keys(tabBtns).forEach((k) => {
-        const btn = tabBtns[k];
-        const on = k === key;
-        btn.classList.toggle('on', on);
-        btn.setAttribute('aria-selected', on ? 'true' : 'false');
-        btn.tabIndex = on ? 0 : -1;
-      });
-      paneWrap.scrollTop = 0;
-      paneWrap.scrollLeft = 0;
-      restoreAuthHint();
-      /* 點頁籤、鍵盤切頁或內容重繪時，都把焦點留在目標頁籤 */
-      if (focusTab || focusWasInTabs || focusWasInPane) {
-        tabBtns[key].focus({ preventScroll: true });
-      }
-      if (key === 'pinning') {
-        refreshZoneHint();
-        if (!zoneWatch) zoneWatch = setInterval(refreshZoneHint, 800);
-      } else if (zoneWatch) {
-        clearInterval(zoneWatch);
-        zoneWatch = null;
-      }
-    };
-
-    TABS.forEach((key) => {
-      const tabId = `set-tab-${key}`;
-      const paneId = `set-pane-${key}`;
-      const b = h('button', {
-        class: 'set-tab',
-        type: 'button',
-        role: 'tab',
-        id: tabId,
-        'aria-controls': paneId,
-        'aria-selected': 'false',
-        tabindex: '-1',
-        text: T[TAB_LABELS[key]] || key
-      });
-      b.dataset.tabKey = key;
-      b.addEventListener('click', () => activate(key));
-      tabBtns[key] = b;
-      tabsBar.appendChild(b);
-      const pane = h('div', { class: 'set-cols', role: 'tabpanel', id: paneId, 'aria-labelledby': tabId });
-      if (key === 'pinning') pane.classList.add('pinning-pane');
-      if (key === 'hotkey') pane.classList.add('hotkey-pane');
-      if (key === 'font') pane.classList.add('font-pane');
-      pane.hidden = true;
-      panes[key] = pane;
-      paneWrap.appendChild(pane);
-    });
-
-    const col = (...kids) => h('div', { class: 'set-col' }, ...kids);
-
-    /* ================= 顯示設定 ================= */
-    const localeOptions = [
-      ['', T.localeSystem, ['system', 'auto', 'follow', '系統', '系统', '預設', '默认']],
-      ['zh-TW', T.localeZhTW, ['tw', 'hant', 'zh-hant', '中文', '繁體', '繁体', '台灣', '台湾', 'taiwan', 'traditional', 'chinese']],
-      ['en', T.localeEn, ['us', 'en', 'english', '英文', '英語', '英语']]
-    ];
-    const selTheme = selectEl([
-      ['dark', T.themeDark || 'Dark'],
-      ['light', T.themeLight || 'Light']
-    ], (s.appearance.theme === 'light' ? 'light' : 'dark'), async (v) => {
-      await save({ appearance: { theme: v } });
-      if (opts.onRerender) opts.onRerender();
-    });
-
-    const selLocale = selectEl(localeOptions, s.appearance.locale === 'auto' ? '' : (s.appearance.locale || ''), async (v) => {
-      const activeTab = TABS.find((k) => tabBtns[k] && tabBtns[k].getAttribute('aria-selected') === 'true') || 'display';
-      const focusLocale = document.activeElement === selLocale;
-      s.appearance.locale = v;
-      if (window.CW.i18n) window.CW.i18n.setLocale(v || navigator.language);
-      await save({ appearance: { locale: v } });
-      if (opts.onRerender) opts.onRerender();
-      closeSettings();
-      await open(Object.assign({}, opts, {
-        initialTab: activeTab,
-        focusTab: !focusLocale,
-        focusLocale
-      }));
-    });
-
-    /* 非語言選單的方向鍵只在本控件內切換，阻止冒泡到主畫面的換月快捷鍵 */
-    paneWrap.addEventListener('keydown', (e) => {
-      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
-      if (!sel || sel === selLocale) return;
-      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      e.stopPropagation();
-      const atStart = sel.selectedIndex <= 0;
-      const atEnd = sel.selectedIndex >= sel.options.length - 1;
-      if (((e.key === 'ArrowUp' || e.key === 'ArrowLeft') && atStart)
-        || ((e.key === 'ArrowDown' || e.key === 'ArrowRight') && atEnd)) {
-        e.preventDefault();
-      }
-    });
-
-    const selMode = selectEl([
-      ['month', T.optMonth], ['week', T.optWeek]
-    ], s.view.mode, (v) => save({ view: { mode: v } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const weeksOptions = [
-      ['auto', T.autoWeeks],
-      ['3', T.weeksN(3)], ['4', T.weeksN(4)], ['5', T.weeksN(5)], ['6', T.weeksN(6)]
-    ];
-    const selWeeks = selectEl(weeksOptions, String(s.view.weeksMode || 'auto'),
-      (v) => save({ view: { weeksMode: v, weeks: v === 'auto' ? s.view.weeks : Number(v) } })
-        .then(() => opts.onRerender && opts.onRerender()));
-
-    const selStart = selectEl([['0', T.optSunday], ['1', T.optMonday]], s.view.weekStartsOn,
-      (v) => save({ view: { weekStartsOn: Number(v) } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const chkWk = checkEl(T.chkWeekNo, s.view.showWeekNumbers,
-      (v) => save({ view: { showWeekNumbers: v } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const chkHi = checkEl(T.chkHighlightWeek, s.view.highlightCurrentWeek,
-      (v) => save({ view: { highlightCurrentWeek: v } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const chkTime = checkEl(T.chkShowTime, s.view.showTime,
-      (v) => save({ view: { showTime: v } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const chkAutoStart = checkEl(T.autoStart, false,
-      async (v) => {
-        try {
-          const state = await window.api.setAutoStart(v);
-          chkAutoStart.inputEl.checked = Boolean(state && state.enabled);
-        } catch {
-          chkAutoStart.inputEl.checked = false;
-        }
-      }, T.autoStartHint);
-    chkAutoStart.title = T.autoStartHint || '';
-    chkAutoStart.inputEl.title = T.autoStartHint || '';
     try {
-      const autoStart = await window.api.getAutoStart();
-      chkAutoStart.inputEl.checked = Boolean(autoStart && autoStart.enabled);
-    } catch { /* ignore */ }
+      let s = await window.api.settings.get();
+      const notify = () => opts.onChanged && opts.onChanged(s);
+      const save = async (patch) => {
+        s = await window.api.settings.save(patch);
+        notify();
+        return s;
+      };
 
-    const chkToday = checkEl(T.markToday, s.view.highlightToday !== false,
-      (v) => save({ view: { highlightToday: v } }).then(() => opts.onRerender && opts.onRerender()));
+      const calendarColorOf = (key, fallback) => {
+        const map = s.calendarColors && typeof s.calendarColors === 'object' ? s.calendarColors : {};
+        const custom = String(map[key] || '').trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(custom)) return custom;
+        const base = String(fallback || '').trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(base)) return base;
+        return document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF';
+      };
 
-    const themeIsLight = s.appearance.theme === 'light';
-    const todayBg = colorEl(s.view.todayBg || (themeIsLight ? '#e3edf9' : '#2b2b2b'), (v) => save({ view: { todayBg: v } }).then(() => opts.onRerender && opts.onRerender()));
-    const todayColor = colorEl(s.view.todayColor || (themeIsLight ? '#2f6fb0' : '#5b9dd9'), (v) => save({ view: { todayColor: v } }).then(() => opts.onRerender && opts.onRerender()));
+      const auth = await window.api.auth.status();
 
-    const chkSearch = checkEl(T.showSearch, s.view.showSearch !== false,
-      (v) => save({ view: { showSearch: v } }).then(() => opts.onRerender && opts.onRerender()));
-
-    const opVal = h('span', { class: 'hint', text: `${Math.round((s.appearance.opacity || 0.9) * 100)}%` });
-    const rngOp = h('input', { type: 'range', min: '0.3', max: '1', step: '0.05' });
-    rngOp.value = String(s.appearance.opacity || 0.9);
-    rngOp.addEventListener('input', () => {
-      opVal.textContent = `${Math.round(Number(rngOp.value) * 100)}%`;
-      window.api.win.setOpacity(Number(rngOp.value));
-    });
-    rngOp.addEventListener('change', () => save({ appearance: { opacity: Number(rngOp.value) } }));
-
-    const chkNever = checkEl(T.neverTransparent, s.appearance.neverTransparent,
-      (v) => {
-        s.appearance.neverTransparent = v;
-        syncEdgeState();
-        return save({ appearance: { neverTransparent: v } })
-          .then(() => window.api.win.setOpacity(v ? 1 : s.appearance.opacity))
-          .then(() => opts.onRerender && opts.onRerender());
-      });
-
-    const syncOpacityState = (never = Boolean(s.appearance.neverTransparent)) => {
-      const off = Boolean(never);
-      const hint = T.neverTransparentHint || T.neverTransparent || '';
-      [rngOp, selRevealA, selRevealB, dwellInput, edgeSize, cueColor, cueOpacity].forEach((control) => {
-        control.disabled = off;
-        if (off) control.title = hint;
-        else control.removeAttribute('title');
-        const field = control.closest('.field');
-        if (field) {
-          field.classList.toggle('is-disabled', off);
-          if (off) field.title = hint;
-          else field.removeAttribute('title');
+      let authStateOff = null;
+      let zoneWatch = null;
+      let closed = false;
+      closeSettings = () => {
+        if (closed) return;
+        closed = true;
+        settingsOpen = false;
+        if (settingsKeyHandler) {
+          window.removeEventListener('keydown', settingsKeyHandler, true);
+          document.removeEventListener('keydown', settingsKeyHandler, true);
+          settingsKeyHandler = null;
         }
-      });
-      [chkRevealCtrl, chkRevealAlt].forEach((line) => {
-        line.inputEl.disabled = off;
-        if (off) line.title = hint;
-        else line.removeAttribute('title');
-      });
-      Object.keys(zoneBtns).forEach((key) => {
-        zoneBtns[key].disabled = off;
-        if (off) zoneBtns[key].title = hint;
-        else zoneBtns[key].removeAttribute('title');
-      });
-    };
-    const rawRevealMode = String(s.appearance.revealMode || '').toLowerCase();
-    const revealMode = normalizeRevealMode(rawRevealMode);
-    s.appearance.revealMode = revealMode;
-    const revealOptions = [
-      ['hover', T.revealHover], ['none', T.revealNone]
-    ];
-    const onRevealChange = async (v) => {
-      const next = normalizeRevealMode(v);
-      selRevealA.value = next;
-      selRevealB.value = next;
-      s.appearance.revealMode = next;
-      await save({ appearance: { revealMode: next } });
-      syncEdgeState();
-    };
-    const selRevealA = selectEl(revealOptions, revealMode, onRevealChange);
-    const selRevealB = selectEl(revealOptions, revealMode, onRevealChange);
-    const legacyRevealHint = h('div', {
-      class: 'hint',
-      hidden: rawRevealMode !== 'click' && rawRevealMode !== 'disabled'
-    }, T.revealLegacyClick || '');
-
-    /* ================= 顯示與視窗 ================= */
-    const displays = await window.api.win.displays();
-    const dispOpts = displays.map((d) => [d.id, `${d.label}${d.primary ? T.primaryDisplaySuffix : ''}`]);
-    const selDisp = selectEl(dispOpts, s.window.displayId || (displays[0] && displays[0].id),
-      async (v) => {
-        await save({ window: { displayId: v } });
-        await window.api.win.moveToDisplay(v);
-      });
-
-    let desktopChecked = Boolean(s.window.desktopSize);
-    const syncDesktopChecks = () => {
-      chkDesktopDisplay.inputEl.checked = desktopChecked;
-    };
-    const onDesktopChange = async (v) => {
-      desktopChecked = v;
-      syncDesktopChecks();
-      await save({ window: { desktopSize: v } });
-      await window.api.win.setDesktopSize(v);
-    };
-    const chkDesktopDisplay = checkEl(T.desktopSize, desktopChecked, onDesktopChange);
-
-    const chkLock = checkEl(T.allowDragResize, !s.appearance.locked, async (v) => {
-      await save({ appearance: { locked: !v } });
-      await window.api.win.setLocked(!v);
-      document.getElementById('app').classList.toggle('locked', !v);
-    });
-
-    const chkSnap = checkEl(T.allowSnap, s.appearance.snapEdge !== false,
-      async (v) => { await save({ appearance: { snapEdge: v } }); });
-
-    /* 釘選＝常駐最上層，避免被其他視窗遮蓋；取消後回到一般層級 */
-    const chkPin = checkEl(T.pinTop, Boolean(s.alwaysOnTop),
-      async (v) => {
-        s.alwaysOnTop = v;
-        await window.api.win.alwaysOnTop(v);
-        if (opts.onChanged) opts.onChanged(await window.api.settings.get());
-      });
-
-    const revealMods = Object.assign({ ctrl: false, alt: false }, s.appearance.revealMods || {});
-    const modHint = h('div', { class: 'hint' }, T.modBothHint || '');
-    const syncModHint = () => {
-      const both = Boolean(revealMods.ctrl && revealMods.alt);
-      modHint.hidden = !both;
-      const bothHint = T.ctrlAltHoverHint || T.modBothHint || '';
-      /* 底部藍字按實際勾選組合取文案，雙勾時明確要求同時按住 Ctrl + Alt。 */
-      chkRevealCtrl.dataset.help = both ? bothHint : T.ctrlHoverHint;
-      chkRevealAlt.dataset.help = both ? bothHint : T.altHoverHint;
-    };
-    const revealModsPrefix = T.revealModsPrefix
-      ? h('span', { class: 'cue-checks-prefix', text: T.revealModsPrefix })
-      : null;
-    const chkRevealCtrl = checkEl(T.ctrlHover, revealMods.ctrl,
-      (v) => { revealMods.ctrl = v; syncModHint(); return save({ appearance: { revealMods: { ctrl: v, alt: revealMods.alt } } }); },
-      T.ctrlHoverHint);
-    const chkRevealAlt = checkEl(T.altHover, revealMods.alt,
-      (v) => { revealMods.alt = v; syncModHint(); return save({ appearance: { revealMods: { ctrl: revealMods.ctrl, alt: v } } }); },
-      T.altHoverHint);
-    syncModHint();
-
-    const dwellInput = h('input', { type: 'number', min: '0', max: '2000', step: '50' });
-    dwellInput.value = String(Number(s.appearance.edgeDwellMs) || 0);
-    dwellInput.addEventListener('change', () => {
-      const v = Math.max(0, Math.min(2000, Number(dwellInput.value) || 0));
-      dwellInput.value = String(v);
-      s.appearance.edgeDwellMs = v;
-      save({ appearance: { edgeDwellMs: v } });
-    });
-
-    const edgeSize = h('input', { type: 'number', min: '0', max: '64', step: '1' });
-    edgeSize.value = String(Number(s.appearance.edgeTriggerSize) || 0);
-    edgeSize.addEventListener('change', () => {
-      const v = Math.max(0, Math.min(64, Number(edgeSize.value) || 0));
-      edgeSize.value = String(v);
-      s.appearance.edgeTriggerSize = v;
-      save({ appearance: { edgeTriggerSize: v } });
-      syncEdgeState();
-    });
-
-    const cueColor = colorEl(s.appearance.edgeCueColor || '#5b9dd9',
-      (v) => save({ appearance: { edgeCueColor: v } }));
-
-    const cuePctRaw = Math.round((s.appearance.edgeCueOpacity == null ? 0.85 : s.appearance.edgeCueOpacity) * 100);
-    const cuePct = Number.isFinite(cuePctRaw) ? Math.max(1, Math.min(100, cuePctRaw)) : 50;
-    let lastValidCuePct = cuePct;
-    let lastSavedCuePct = cuePct;
-    const cueOpacity = h('input', { type: 'number', min: '1', max: '100', step: '1', class: 'cue-opacity-input' });
-    cueOpacity.value = String(cuePct);
-
-    const cuePctFromInput = () => {
-      const raw = String(cueOpacity.value).trim();
-      if (!raw) return null;
-      const n = Number(raw);
-      return Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : null;
-    };
-
-    /* 輸入過程中只更新預覽，不重寫輸入框，允許先輸入 3 再補成 30 */
-    const previewCueOpacity = () => {
-      const pct = cuePctFromInput();
-      if (pct == null) return;
-      document.documentElement.style.setProperty('--edge-cue-opacity', String(pct / 100));
-    };
-
-    /* 失焦或變更時再 clamp 並儲存；空白/非數字回填上一個合法值 */
-    const commitCueOpacity = () => {
-      const raw = String(cueOpacity.value).trim();
-      const n = raw ? Number(raw) : NaN;
-      const valid = raw !== '' && Number.isFinite(n);
-      const pct = valid ? Math.max(1, Math.min(100, n)) : lastValidCuePct;
-      cueOpacity.value = String(pct);
-      lastValidCuePct = pct;
-      s.appearance.edgeCueOpacity = pct / 100;
-      document.documentElement.style.setProperty('--edge-cue-opacity', String(pct / 100));
-      if (!valid || pct !== lastSavedCuePct) {
-        lastSavedCuePct = pct;
-        save({ appearance: { edgeCueOpacity: s.appearance.edgeCueOpacity } });
-      }
-    };
-
-    cueOpacity.addEventListener('input', previewCueOpacity);
-    cueOpacity.addEventListener('change', commitCueOpacity);
-    cueOpacity.addEventListener('blur', commitCueOpacity);
-
-    const chkEscUnpin = checkEl(T.escUnpin, s.appearance.escUnpin !== false,
-      (v) => save({ appearance: { escUnpin: v } }),
-      T.escUnpinHint);
-
-    const ZONES = [
-      ['nw', T.zoneNW], ['n', T.zoneN], ['ne', T.zoneNE],
-      ['w', T.zoneW], ['c', T.zoneOff], ['e', T.zoneE],
-      ['sw', T.zoneSW], ['s', T.zoneS], ['se', T.zoneSE]
-    ];
-    const zoneGrid = h('div', { class: 'zone-grid' });
-    const zoneAlert = h('div', { class: 'zone-alert', hidden: 'hidden' },
-      h('div', { class: 'zone-alert-title', text: T.zoneMisfit }),
-      h('div', { class: 'zone-alert-body' }));
-    const zoneHint = h('div', { class: 'hint' });
-    const zoneBtns = {};
-    const zonesOf = (a) => {
-      if (Array.isArray(a.edgeZones) && a.edgeZones.length) return a.edgeZones;
-      return a.edgeZone && a.edgeZone !== 'c' ? [a.edgeZone] : [];
-    };
-    const paintZone = () => {
-      const cur = zonesOf(s.appearance);
-      Object.keys(zoneBtns).forEach((k) => {
-        zoneBtns[k].classList.toggle('on', k === 'c' ? cur.length === 0 : cur.includes(k));
-      });
-    };
-    async function refreshZoneHint() {
-      const zs = zonesOf(s.appearance);
-      const clearWarn = () => Object.keys(zoneBtns).forEach((k) => zoneBtns[k].classList.remove('is-warn'));
-      const size = Math.max(0, Math.min(64, Number(s.appearance.edgeTriggerSize) || 0));
-      if (size <= 0) {
-        clearWarn();
-        zoneAlert.hidden = true;
-        zoneHint.hidden = false;
-        zoneHint.className = 'hint set-bad';
-        zoneHint.textContent = T.zoneZeroHint;
-        return;
-      }
-      if (!zs.length) {
-        clearWarn();
-        zoneAlert.hidden = true;
-        zoneHint.hidden = false;
-        zoneHint.className = 'hint';
-        zoneHint.textContent = T.zoneNoneHint;
-        return;
-      }
-      let b = null;
-      let ds = [];
-      try { b = await window.api.win.getBounds(); ds = await window.api.win.displays(); } catch { /* ignore */ }
-      if (!b || !ds || !ds.length) return;
-      const cx = b.x + b.width / 2;
-      const cy = b.y + b.height / 2;
-      const disp = ds.find((x) => cx >= x.bounds.x && cx < x.bounds.x + x.bounds.width
-        && cy >= x.bounds.y && cy < x.bounds.y + x.bounds.height) || ds[0];
-      const wa = disp.workArea || disp.bounds;
-      const threshold = 24;
-      const near = {
-        n: Math.abs(b.y - wa.y) <= threshold,
-        s: Math.abs(b.y + b.height - (wa.y + wa.height)) <= threshold,
-        w: Math.abs(b.x - wa.x) <= threshold,
-        e: Math.abs(b.x + b.width - (wa.x + wa.width)) <= threshold
-      };
-      const zoneEdges = {
-        nw: ['n', 'w'], n: ['n'], ne: ['n', 'e'], w: ['w'], e: ['e'],
-        sw: ['s', 'w'], s: ['s'], se: ['s', 'e']
-      };
-      const zoneNames = { nw: T.zoneNW, n: T.zoneN, ne: T.zoneNE, w: T.zoneW, e: T.zoneE, sw: T.zoneSW, s: T.zoneS, se: T.zoneSE };
-      const edgeNames = { n: T.edgeN, s: T.edgeS, w: T.edgeW, e: T.edgeE };
-      const spans = ds.some((x) => x !== disp
-        && b.x < x.bounds.x + x.bounds.width && b.x + b.width > x.bounds.x
-        && b.y < x.bounds.y + x.bounds.height && b.y + b.height > x.bounds.y);
-      const warnZones = spans ? zs.slice() : zs.filter((z) => (zoneEdges[z] || []).some((e) => !near[e]));
-      Object.keys(zoneBtns).forEach((k) => zoneBtns[k].classList.toggle('is-warn', warnZones.includes(k)));
-      if (spans) {
-        zoneAlert.hidden = false;
-        zoneAlert.querySelector('.zone-alert-title').textContent = T.zoneMisfit;
-        zoneAlert.querySelector('.zone-alert-body').textContent = '';
-        zoneHint.hidden = true;
-      } else if (warnZones.length) {
-        zoneAlert.hidden = false;
-        zoneAlert.querySelector('.zone-alert-title').textContent = warnZones.length === zs.length
-          ? T.zoneMisfit
-          : T.zoneMisfitPartial;
-        zoneAlert.querySelector('.zone-alert-body').textContent = '';
-        zoneHint.hidden = true;
-      } else {
-        zoneAlert.hidden = true;
-        zoneHint.hidden = false;
-        zoneHint.className = 'hint set-ok';
-        zoneHint.textContent = T.zoneFit;
-      }
-    }
-    ZONES.forEach(([key, text]) => {
-      const b = h('button', { class: 'zone-btn', type: 'button', 'data-help': '可多選要啟用的邊緣或角落方位；中間格「不啟用」與其他方位互斥' },
-        h('span', { text }),
-        h('span', { class: 'zone-mark', text: '' }));
-      b.addEventListener('click', async () => {
-        const cur = zonesOf(s.appearance);
-        const next = key === 'c'
-          ? []
-          : (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]);
-        s.appearance.edgeZones = next;
-        s.appearance.edgeZone = next.length === 1 ? next[0] : 'c';
-        paintZone();
-        await save({ appearance: { edgeZones: next, edgeZone: s.appearance.edgeZone } });
-        refreshZoneHint();
-        syncEdgeState();
-      });
-      zoneBtns[key] = b;
-      zoneGrid.appendChild(b);
-    });
-
-    function syncEdgeState() {
-      const never = Boolean(s.appearance.neverTransparent);
-      syncOpacityState(never);
-      const off = never || zonesOf(s.appearance).length === 0
-        || Math.max(0, Math.min(64, Number(s.appearance.edgeTriggerSize) || 0)) <= 0
-        || s.appearance.revealMode === 'none';
-      const cueHint = never ? (T.neverTransparentHint || '') : (T.cueHelp2 || '');
-      [cueColor, cueOpacity].forEach((control) => {
-        control.disabled = off;
-        if (off) control.title = cueHint;
-        else control.removeAttribute('title');
-        const field = control.closest('.field');
-        if (field) field.classList.toggle('is-disabled', off);
-      });
-    }
-    syncEdgeState();
-
-    panes.display.innerHTML = '';
-    panes.display.append(
-      col(
-        h('div', { class: 'section-title', text: T.sectionView }),
-        h('div', { class: 'theme-locale-row' },
-          h('div', { class: 'theme-locale-col' }, label(T.theme, selTheme)),
-          h('div', { class: 'theme-locale-col' }, label(T.localeLabel, selLocale))
-        ),
-        label(T.viewLabel, selMode),
-        label(T.monthWeeks, selWeeks),
-        label(T.weekStart, selStart),
-        chkWk,
-        chkHi,
-        chkTime,
-        chkAutoStart
-      ),
-      col(
-        h('div', { class: 'section-title', text: T.sectionWindowSize }),
-        chkDesktopDisplay,
-        label(T.displayLabel, selDisp),
-        chkLock,
-        chkSnap,
-        chkSearch,
-        h('div', { class: 'section-title', text: T.markToday }),
-        chkToday,
-        label(T.todayBg, todayBg),
-        label(T.todayColor, todayColor)
-      )
-    );
-
-    /* ================= 釘選置頂與透明度 ================= */
-    panes.pinning.append(
-      col(
-        h('div', { class: 'section-title', text: T.sectionPin }),
-        h('div', { class: 'hint', text: T.pinHint }),
-        chkPin,
-        h('div', { class: 'section-title', text: T.sectionExitBehavior }),
-        chkEscUnpin,
-        h('div', { class: 'hint', text: T.exitHint }),
-        h('div', { class: 'section-title', text: T.sectionOpacity }),
-        label(T.opacityIdle, h('div', { class: 'row', style: 'align-items:center;gap:8px' }, rngOp, opVal)),
-        chkNever,
-        label(T.revealLabel, selRevealB, T.revealHintSync)
-      ),
-      col(
-        h('div', { class: 'section-title', text: T.sectionEdgeWake }),
-        label(T.triggerLabel, selRevealA, T.revealHintMode),
-        legacyRevealHint,
-        h('div', { class: 'cue-checks' }, revealModsPrefix, chkRevealCtrl, chkRevealAlt),
-        modHint,
-        h('div', { class: 'field cue-two-col', 'data-help': T.cueHelp },
-          h('div', { class: 'cue-two-col-item' },
-            h('label', { text: T.dwellLabel }),
-            dwellInput),
-          h('div', { class: 'cue-two-col-item' },
-            h('label', { text: T.edgeSizeLabel }),
-            edgeSize)),
-        h('div', { class: 'field cue-inline', 'data-help': T.cueHelp2 },
-          h('div', { class: 'cue-inline-item' },
-            h('label', { text: T.cueColorLabel }),
-            cueColor),
-          h('div', { class: 'cue-inline-item' },
-            h('label', { text: T.cueOpacityLabel }),
-            cueOpacity)),
-        h('div', { class: 'section-title', text: T.zoneTitle }),
-        zoneGrid,
-        zoneAlert,
-        zoneHint
-      )
-    );
-    paintZone();
-    refreshZoneHint();
-
-    /* ================= 工具列圖示設定 ================= */
-    const behaviors = Object.assign({
-      click: 'bubble', dblclick: 'raiseOnce', rightClick: 'menu',
-      ctrlClick: 'pin', ctrlRightClick: 'menu', hover: 'bubble'
-    }, s.tray.behaviors || {});
-
-    const persistBehavior = async (patch) => {
-      const next = Object.assign({}, s.tray, { behaviors: Object.assign({}, s.tray.behaviors || {}, patch) });
-      await save({ tray: next });
-      await window.api.tray.setBehavior({
-        enabled: next.enabled, trigger: next.trigger, action: next.action, behaviors: next.behaviors
-      });
-    };
-
-    const mkActionSelect = (key, list) => selectEl(
-      list.map(([v, labelKey]) => [v, T[labelKey] || labelKey]),
-      behaviors[key],
-      (v) => persistBehavior({ [key]: v })
-    );
-
-    panes.toolbar.append(
-      col(
-        h('div', { class: 'section-title', text: T.mouseSection }),
-        label(T.leftClick, mkActionSelect('click', ACTIONS)),
-        label(T.leftDoubleClick, mkActionSelect('dblclick', ACTIONS)),
-        label(T.rightClick, mkActionSelect('rightClick', ACTIONS))
-      ),
-      col(
-        h('div', { class: 'section-title', text: T.combosHoverSection }),
-        label(T.ctrlLeftDoubleClick, mkActionSelect('ctrlClick', ACTIONS)),
-        label(T.ctrlRightClick, mkActionSelect('ctrlRightClick', ACTIONS)),
-        label(T.mouseHover, mkActionSelect('hover', HOVER_ACTIONS)),
-        checkEl(T.trayEnabled, s.tray.enabled, async (v) => {
-          await save({ tray: Object.assign({}, s.tray, { enabled: v }) });
-          await window.api.tray.setBehavior({
-            enabled: v, trigger: s.tray.trigger, action: s.tray.action, behaviors: s.tray.behaviors
-          });
-        })
-      )
-    );
-
-    /* ================= 熱鍵設定 ================= */
-    const hotkeys = Object.assign({}, s.hotkey);
-    const localHotkeys = Object.assign({}, s.hotkeyLocal || {});
-    const hkInputs = {};
-    const hkStatus = h('div', { class: 'hint' });
-    const hkLeft = [];
-    const hkRight = [];
-
-    const applyHotkeys = async () => {
-      const payload = {};
-      HOTKEY_ITEMS.forEach(([k]) => { payload[k] = hotkeys[k] || ''; });
-      const r = await window.api.hotkey.setAll(payload);
-      await save({
-        hotkey: Object.assign({}, s.hotkey, payload),
-        hotkeyLocal: Object.assign({}, s.hotkeyLocal || {}, localHotkeys)
-      });
-      hkStatus.textContent = r && r.ok ? T.hotkeyApplied : T.hotkeyFailed((r && r.failed || []).join('、'));
-    };
-
-    const recordInto = (store, key, input) => {
-      input.value = T.pressCombo;
-      input.classList.add('rec');
-      const onKey = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'Escape') {
-          input.value = store[key] || '';
-          input.classList.remove('rec');
-          document.removeEventListener('keydown', onKey, true);
-          return;
+        if (zoneWatch) {
+          clearInterval(zoneWatch);
+          zoneWatch = null;
         }
-        const acc = accelFromEvent(e);
-        if (!acc) return;
-        store[key] = acc;
-        input.value = acc;
-        input.classList.remove('rec');
-        document.removeEventListener('keydown', onKey, true);
+        if (authStateOff) { authStateOff(); authStateOff = null; }
+        window.CW.pickers.closeAll();
+        root.innerHTML = '';
+        try { window.api.win.modal(false); } catch { /* ignore */ }
       };
-      document.addEventListener('keydown', onKey, true);
-    };
 
-    const mkHotkeyRow = (store, key, textKey) => {
-      const input = h('input', { type: 'text', readonly: 'readonly', placeholder: T.clickThenPress });
-      input.value = store[key] || '';
-      input.addEventListener('click', () => recordInto(store, key, input));
-      hkInputs[key] = input;
-      const okBtn = h('button', { class: 'btn primary sm', type: 'button', text: T.confirm });
-      okBtn.addEventListener('click', () => applyHotkeys());
-      const clearBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.clear });
-      clearBtn.addEventListener('click', () => { store[key] = ''; input.value = ''; });
-      return h('div', { class: 'field' },
-        h('label', { text: T[textKey] || textKey }),
-        h('div', { class: 'hotkey-row' }, input, okBtn, clearBtn));
-    };
+      /* ---------- 頁籤容器 ---------- */
+      const tabsBar = h('div', { class: 'set-tabs', role: 'tablist', 'aria-label': T.tabDisplay });
+      paneWrap = h('div', { class: 'set-pane', tabindex: '-1' });
 
-    HOTKEY_ITEMS.forEach(([key, textKey]) => hkLeft.push(mkHotkeyRow(hotkeys, key, textKey)));
-    LOCAL_HOTKEY_ITEMS.forEach(([key, textKey]) => hkRight.push(mkHotkeyRow(localHotkeys, key, textKey)));
+      const panes = {};
+      tabBtns = {};
+      TABS = ['display', 'pinning', 'toolbar', 'hotkey', 'font', 'google', 'env'];
+      const TAB_LABELS = {
+        display: 'tabDisplay',
+        pinning: 'tabPinning',
+        toolbar: 'tabToolbar',
+        hotkey: 'tabHotkey',
+        font: 'tabFont',
+        google: 'tabGoogle',
+        env: 'tabEnv'
+      };
 
-    panes.hotkey.append(
-      col(
-        h('div', { class: 'section-title', text: T.globalHotkeys }),
-        ...hkLeft,
-        hkStatus
-      ),
-      col(
-        h('div', { class: 'section-title' },
-          h('span', { text: T.localHotkeys }),
-          h('span', {
-            text: T.localHotkeyHint,
-            style: 'margin-left:8px;font-weight:400;color:var(--muted);font-size:0.82em'
-          })),
-        ...hkRight
-      )
-    );
-
-    /* ================= 字體設定 ================= */
-    /* 左欄控制項、右欄三張微縮預覽卡；滑桿事件只更新預覽，不改動原有設定流程 */
-    const fontCardUI = h('div', { class: 'font-card', 'data-font-card': 'ui' },
-      h('div', { class: 'font-card-title', text: T.fontPreviewUi }),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-ui fs-status', text: T.syncedCount(9) }),
-        h('span', { class: 'fs-ui fs-search', text: T.searchPlaceholder })),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-ui fs-btn', text: T.fontPreviewOk }),
-        h('span', { class: 'fs-ui fs-btn', text: T.cancel }),
-        h('span', { class: 'fs-ui fs-select', text: T.fontPreviewThisMonth })));
-
-    const fontCardSettings = h('div', { class: 'font-card', 'data-font-card': 'settings' },
-      h('div', { class: 'font-card-title', text: T.fontPreviewPanel }),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-set fs-tab', text: T.tabFont }),
-        h('span', { class: 'fs-set fs-label', text: T.fontPreviewStart }),
-        h('span', { class: 'fs-set fs-input', text: '10:00' })),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-set fs-btn', text: T.fontPreviewOk }),
-        h('span', { class: 'fs-set fs-btn', text: T.cancel }),
-        h('span', { class: 'fs-set fs-check' },
-          h('span', { class: 'fs-box' }), h('span', { text: T.showSearch }))));
-
-    const fontCardCalendar = h('div', { class: 'font-card', 'data-font-card': 'calendar' },
-      h('div', { class: 'font-card-title', text: T.fontPreviewCalendar }),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-tool', text: T.fontPreviewToolbar }),
-        h('span', { class: 'fs-title', text: T.fontPreviewTitle })),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-daynum', text: 'W51' }),
-        h('span', { class: 'fs-week', text: T.fontPreviewWeek }),
-        h('span', { class: 'fs-daynum', text: '18' })),
-      h('div', { class: 'font-card-row' },
-        h('span', { class: 'fs-ev', text: T.fontPreviewSample }),
-        h('span', { class: 'fs-ev fs-hint', text: `10:00–11:30 ${T.fontPreviewSample}` })));
-
-    const syncSketch = () => {
-      const v = s.view;
-      fontCardUI.style.setProperty('--pv-ui', `${v.uiFont || 13}px`);
-      fontCardSettings.style.setProperty('--pv-settings', `${v.settingsFont || 15}px`);
-      fontCardCalendar.style.setProperty('--pv-title', `${v.titleFont || 15}px`);
-      fontCardCalendar.style.setProperty('--pv-toolbar', `${v.toolbarFont || 12}px`);
-      fontCardCalendar.style.setProperty('--pv-event', `${v.eventFont || 12}px`);
-    };
-
-    const mkFontRange = (key, cssVar, min, max, labelText, desc) => {
-      const cur = Number(s.view[key]) || min;
-      const val = h('span', { class: 'font-val', text: `${cur}px` });
-      const rng = h('input', { type: 'range', min: String(min), max: String(max), step: '1' });
-      rng.value = String(cur);
-      const cardId = key === 'uiFont' ? 'ui' : key === 'settingsFont' ? 'settings' : 'calendar';
-      const highlight = () => {
-        document.querySelectorAll('.font-card').forEach((el) => {
-          el.classList.toggle('is-active', el.getAttribute('data-font-card') === cardId);
+      activate = (key, focusTab = false) => {
+        try { window.CW.pickers.closeAll(); } catch { /* ignore */ }
+        const active = document.activeElement;
+        const focusWasInTabs = Boolean(active && tabsBar.contains(active));
+        const focusWasInPane = Boolean(active && paneWrap.contains(active));
+        Object.keys(panes).forEach((k) => { panes[k].hidden = k !== key; });
+        Object.keys(tabBtns).forEach((k) => {
+          const btn = tabBtns[k];
+          const on = k === key;
+          btn.classList.toggle('on', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+          btn.tabIndex = on ? 0 : -1;
         });
-      };
-      rng.addEventListener('mouseenter', highlight);
-      rng.addEventListener('focus', highlight);
-      rng.addEventListener('input', () => {
-        val.textContent = `${rng.value}px`;
-        s.view[key] = Number(rng.value);
-        document.documentElement.style.setProperty(cssVar, `${rng.value}px`);
-        if (key === 'settingsFont') {
-          document.documentElement.style.setProperty('--editor-font', `${rng.value}px`);
+        paneWrap.scrollTop = 0;
+        paneWrap.scrollLeft = 0;
+        restoreAuthHint();
+        /* 點頁籤、鍵盤切頁或內容重繪時，都把焦點留在目標頁籤 */
+        if (focusTab || focusWasInTabs || focusWasInPane) {
+          tabBtns[key].focus({ preventScroll: true });
         }
-        syncSketch();
-        highlight();
+        if (key === 'pinning') {
+          refreshZoneHint();
+          if (!zoneWatch) zoneWatch = setInterval(refreshZoneHint, 800);
+        } else if (zoneWatch) {
+          clearInterval(zoneWatch);
+          zoneWatch = null;
+        }
+      };
+
+      TABS.forEach((key) => {
+        const tabId = `set-tab-${key}`;
+        const paneId = `set-pane-${key}`;
+        const b = h('button', {
+          class: 'set-tab',
+          type: 'button',
+          role: 'tab',
+          id: tabId,
+          'aria-controls': paneId,
+          'aria-selected': 'false',
+          tabindex: '-1',
+          text: T[TAB_LABELS[key]] || key
+        });
+        b.dataset.tabKey = key;
+        b.addEventListener('click', () => activate(key));
+        tabBtns[key] = b;
+        tabsBar.appendChild(b);
+        const pane = h('div', { class: 'set-cols', role: 'tabpanel', id: paneId, 'aria-labelledby': tabId });
+        if (key === 'pinning') pane.classList.add('pinning-pane');
+        if (key === 'hotkey') pane.classList.add('hotkey-pane');
+        if (key === 'font') pane.classList.add('font-pane');
+        pane.hidden = true;
+        panes[key] = pane;
+        paneWrap.appendChild(pane);
       });
-      rng.addEventListener('change', () => save({ view: { [key]: Number(rng.value) } }));
-      return h('div', { class: 'field' },
-        h('label', { text: labelText }, val), rng,
-        h('div', { class: 'hint', text: desc }));
-    };
 
-    const fontControls = h('div', { class: 'font-controls' },
-      mkFontRange('uiFont', '--ui-font', 11, 22, T.fontUiText, T.fontUiDesc),
-      mkFontRange('settingsFont', '--settings-font', 12, 24, T.fontSettingsText, T.fontSettingsDesc),
-      mkFontRange('titleFont', '--title-font', 12, 26, T.fontTitleText, T.fontTitleDesc),
-      mkFontRange('toolbarFont', '--toolbar-font', 10, 20, T.fontToolbarText, T.fontToolbarDesc),
-      mkFontRange('eventFont', '--event-font', 9, 20, T.fontEventText, T.fontEventDesc)
-    );
+      const col = (...kids) => h('div', { class: 'set-col' }, ...kids);
 
-    const fontPreview = h('div', { class: 'font-preview' },
-      fontCardUI, fontCardSettings, fontCardCalendar);
+      /* ================= 顯示設定 ================= */
+      const localeOptions = [
+        ['', T.localeSystem, ['system', 'auto', 'follow', '系統', '系统', '預設', '默认']],
+        ['zh-TW', T.localeZhTW, ['tw', 'hant', 'zh-hant', '中文', '繁體', '繁体', '台灣', '台湾', 'taiwan', 'traditional', 'chinese']],
+        ['en', T.localeEn, ['us', 'en', 'english', '英文', '英語', '英语']]
+      ];
+      const selTheme = selectEl([
+        ['dark', T.themeDark || 'Dark'],
+        ['light', T.themeLight || 'Light']
+      ], (s.appearance.theme === 'light' ? 'light' : 'dark'), async (v) => {
+        await save({ appearance: { theme: v } });
+        if (opts.onRerender) opts.onRerender();
+      });
 
-    panes.font.append(fontControls, fontPreview);
-    syncSketch();
-
-    /* ================= 環境偵測 ================= */
-    const envBox = h('div', { class: 'env-box' });
-    const envActions = h('div', { class: 'env-actions' });
-    const envHint = h('div', { class: 'hint env-hint' });
-
-    panes.env.classList.add('env-pane');
-    panes.env.append(
-      col(
-        h('div', { class: 'section-title', text: T.envOcrTitle }),
-        h('div', { class: 'hint', text: T.envOcrDesc1 }),
-        h('div', { class: 'hint', text: T.envOcrDesc2 }),
-        h('div', { class: 'section-title env-status-title', text: T.envTitle }),
-        envBox,
-        h('div', { class: 'hint', text: T.envLangNote }),
-        envHint,
-        envActions
-      ),
-      col(
-        h('div', { class: 'section-title', text: T.envHowTo }),
-        h('ol', { class: 'env-steps' },
-          h('li', { text: T.envStep1 }),
-          h('li', { text: T.envStep2 }),
-          h('li', { text: T.envStep3 })
-        )
-      )
-    );
-
-    const mkEnvRow = (ok, detail) => h('div', { class: 'env-row' },
-      h('span', { class: ok ? 'env-ok' : 'env-bad', text: ok ? T.envAvailable : T.envUnavailable }),
-      (detail && detail.nodeType) ? detail : h('span', { class: 'env-detail', text: detail || '' }));
-
-    const langBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.envOpenSettings });
-    langBtn.addEventListener('click', async () => {
-      try {
-        const r = await window.api.openExternal('ms-settings:regionlanguage');
-        if (r && r.ok === false) throw new Error('blocked');
-        envHint.textContent = T.envOpenSettingsHint;
-      } catch {
-        envHint.textContent = T.envOpenSettingsFail;
-      }
-    });
-    envActions.append(langBtn);
-
-    const LANG_LABELS = {
-      'zh-Hant-TW': '繁體中文（台灣）',
-      'zh-Hant-HK': '繁體中文（香港）',
-      'zh-Hant': '繁體中文',
-      'zh-Hans-CN': '簡體中文（中國）',
-      'zh-Hans': '簡體中文',
-      'en-US': '英文（美國）',
-      'en-GB': '英文（英國）',
-      'en': '英文',
-      'ja-JP': '日文',
-      'ja': '日文'
-    };
-    const langLabelOf = (tag) => LANG_LABELS[tag] || tag;
-
-    window.api.system.ocrStatus().then((r) => {
-      envBox.innerHTML = '';
-      const langs = r.languages || [];
-      const langDetail = h('span', { class: 'env-detail env-detail-langs' });
-      langDetail.append(h('span', { class: 'env-lang-prefix', text: T.envLangsPrefix }));
-      const langList = h('span', { class: 'env-lang-list' });
-      (langs.length ? langs : [T.envNone]).forEach((tag, idx, arr) => {
-        langList.append(h('span', {
-          class: 'env-lang-token',
-          text: tag + (idx < arr.length - 1 ? '、' : '')
+      selLocale = selectEl(localeOptions, s.appearance.locale === 'auto' ? '' : (s.appearance.locale || ''), async (v) => {
+        const activeTab = TABS.find((k) => tabBtns[k] && tabBtns[k].getAttribute('aria-selected') === 'true') || 'display';
+        const focusLocale = document.activeElement === selLocale;
+        s.appearance.locale = v;
+        if (window.CW.i18n) window.CW.i18n.setLocale(v || navigator.language);
+        await save({ appearance: { locale: v } });
+        if (opts.onRerender) opts.onRerender();
+        closeSettings();
+        await open(Object.assign({}, opts, {
+          initialTab: activeTab,
+          focusTab: !focusLocale,
+          focusLocale
         }));
       });
-      langDetail.append(langList);
-      envBox.append(
-        mkEnvRow(Boolean(r.ok), r.ok ? T.envEngine : T.envEngineFail),
-        mkEnvRow(langs.length > 0, langDetail)
-      );
-      const hasHant = langs.some((t) => /^zh-Hant/i.test(t));
-      const hasEn = langs.some((t) => /^en/i.test(t));
-      const missing = [];
-      if (!hasHant) missing.push('zh-Hant-TW');
-      if (!hasEn) missing.push('en-US');
-      if (!r.ok) {
-        envHint.textContent = T.envNoEngine;
-      } else if (missing.length) {
-        envHint.textContent = T.envMissingPrefix + missing.join('、') + '。';
-      } else {
-        envHint.textContent = T.envReady;
-      }
-    }).catch(() => { envBox.textContent = T.envDetectFailed; });
 
-    /* ================= Google 帳號 ================= */
-    const gBox = h('div', { class: 'env-box', text: T.bubbleLoading });
-    const gStatus = h('div', { class: 'hint' });
-    const gActions = h('div', { class: 'row acct-actions-row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' });
-    const gCals = h('div', { class: 'cal-list' });
-    const gGroupFilter = h('select');
-    const gGroupRow = h('div', { class: 'field' }, h('label', { text: T.accountGroup }), gGroupFilter);
-    const icsList = h('div', { class: 'cal-list', style: 'max-height:150px' });
-
-    /* ICS 預設色依目前主題反相：dark -> #FFFFFF，light -> #000000 */
-    const colorForIcsSource = () => (
-      document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF'
-    );
-
-    const normalizeIcsKey = (sourceType, value) => {
-      const v = String(value || '').trim();
-      return sourceType === 'file' ? v : v.replace(/\s+/g, '');
-    };
-    const inferIcsLabel = (raw, isUrl) => {
-      try {
-        if (isUrl) {
-          const u = new URL(raw);
-          const last = u.pathname.split('/').filter(Boolean).pop() || '';
-          return decodeURIComponent(last).replace(/\.ics$/i, '') || u.hostname || '未命名行事曆';
+      /* 非語言選單的方向鍵只在本控件內切換，阻止冒泡到主畫面的換月快捷鍵 */
+      paneWrap.addEventListener('keydown', (e) => {
+        const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+        if (!sel || sel === selLocale) return;
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.stopPropagation();
+        const atStart = sel.selectedIndex <= 0;
+        const atEnd = sel.selectedIndex >= sel.options.length - 1;
+        if (((e.key === 'ArrowUp' || e.key === 'ArrowLeft') && atStart)
+          || ((e.key === 'ArrowDown' || e.key === 'ArrowRight') && atEnd)) {
+          e.preventDefault();
         }
-        const last = String(raw).split(/[\\/]/).filter(Boolean).pop() || '';
-        return last.replace(/\.ics$/i, '') || '未命名行事曆';
-      } catch {
-        return '未命名行事曆';
-      }
-    };
-    let icsErrors = {};
-    let icsSources = Array.isArray(s.icsSources) ? s.icsSources.map((src, idx) => ({
-      id: String(src.id || `ics-${idx + 1}`),
-      label: String(src.label || ''),
-      group: String(src.group || T.icsGroupPlaceholder),
-      enabled: src.enabled !== false,
-      color: String(src.color || '').trim(),
-      sourceType: src.sourceType === 'file' ? 'file' : 'url',
-      url: String(src.url || ''),
-      path: String(src.path || '')
-    })) : [];
-    if (!icsSources.length && (s.icsUrl || s.icsPath)) {
-      icsSources = [{
-        id: 'ics-legacy',
-        label: '',
-        group: '預設',
-        enabled: true,
-        sourceType: s.icsUrl ? 'url' : 'file',
-        url: String(s.icsUrl || ''),
-        path: String(s.icsPath || '')
-      }];
-    }
+      });
 
-    let refreshCalendars = () => {};
+      const selMode = selectEl([
+        ['month', T.optMonth], ['week', T.optWeek]
+      ], s.view.mode, (v) => save({ view: { mode: v } }).then(() => opts.onRerender && opts.onRerender()));
 
-    const persistIcsSources = async () => {
-      const res = await window.api.ics.save({ sources: icsSources });
-      if (res && Array.isArray(res.sources)) icsSources = res.sources;
-      s.icsSources = icsSources;
-      s.icsUrl = icsSources[0] && icsSources[0].sourceType === 'url' ? icsSources[0].url : '';
-      s.icsPath = icsSources[0] && icsSources[0].sourceType === 'file' ? icsSources[0].path : '';
-      return res;
-    };
+      const weeksOptions = [
+        ['auto', T.autoWeeks],
+        ['3', T.weeksN(3)], ['4', T.weeksN(4)], ['5', T.weeksN(5)], ['6', T.weeksN(6)]
+      ];
+      const selWeeks = selectEl(weeksOptions, String(s.view.weeksMode || 'auto'),
+        (v) => save({ view: { weeksMode: v, weeks: v === 'auto' ? s.view.weeks : Number(v) } })
+          .then(() => opts.onRerender && opts.onRerender()));
 
-    const icsLabelInput = h('input', { type: 'text', placeholder: '自動命名' });
-    const icsGroupInput = h('input', { type: 'text', placeholder: '預設', value: '預設' });
-    const icsColorBtn = colorEl(colorForIcsSource('ics-new'), () => {});
-    const icsInput = h('input', {
-      type: 'text',
-      placeholder: T.icsUrlOrFile || '貼上 .ics 訂閱網址或選擇本機檔案'
-    });
-    icsInput.value = s.icsUrl || s.icsPath || '';
-    const icsStatus = h('div', { class: 'hint' });
-    let icsEditingId = null;
+      const selStart = selectEl([['0', T.optSunday], ['1', T.optMonday]], s.view.weekStartsOn,
+        (v) => save({ view: { weekStartsOn: Number(v) } }).then(() => opts.onRerender && opts.onRerender()));
 
-    const renderIcsList = () => {
-      icsList.innerHTML = '';
-      if (!icsSources.length) {
-        icsList.append(h('div', { class: 'hint', text: '尚未加入 ICS 來源。' }));
-        return;
-      }
-      icsSources.forEach((src) => {
-        const cb = h('input', { type: 'checkbox' });
-        cb.checked = src.enabled !== false;
-        cb.addEventListener('change', async () => {
-          src.enabled = cb.checked;
-          await persistIcsSources();
-          renderIcsList();
-          refreshCalendars();
-          if (opts.onAuthChanged) opts.onAuthChanged();
+      const chkWk = checkEl(T.chkWeekNo, s.view.showWeekNumbers,
+        (v) => save({ view: { showWeekNumbers: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const chkHi = checkEl(T.chkHighlightWeek, s.view.highlightCurrentWeek,
+        (v) => save({ view: { highlightCurrentWeek: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const chkTime = checkEl(T.chkShowTime, s.view.showTime,
+        (v) => save({ view: { showTime: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const chkAutoStart = checkEl(T.autoStart, false,
+        async (v) => {
+          try {
+            const state = await window.api.setAutoStart(v);
+            chkAutoStart.inputEl.checked = Boolean(state && state.enabled);
+          } catch {
+            chkAutoStart.inputEl.checked = false;
+          }
+        }, T.autoStartHint);
+      chkAutoStart.title = T.autoStartHint || '';
+      chkAutoStart.inputEl.title = T.autoStartHint || '';
+      try {
+        const autoStart = await window.api.getAutoStart();
+        chkAutoStart.inputEl.checked = Boolean(autoStart && autoStart.enabled);
+      } catch { /* ignore */ }
+
+      const chkToday = checkEl(T.markToday, s.view.highlightToday !== false,
+        (v) => save({ view: { highlightToday: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const themeIsLight = s.appearance.theme === 'light';
+      const todayBg = colorEl(s.view.todayBg || (themeIsLight ? '#e3edf9' : '#2b2b2b'), (v) => save({ view: { todayBg: v } }).then(() => opts.onRerender && opts.onRerender()));
+      const todayColor = colorEl(s.view.todayColor || (themeIsLight ? '#2f6fb0' : '#5b9dd9'), (v) => save({ view: { todayColor: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const chkSearch = checkEl(T.showSearch, s.view.showSearch !== false,
+        (v) => save({ view: { showSearch: v } }).then(() => opts.onRerender && opts.onRerender()));
+
+      const opVal = h('span', { class: 'hint', text: `${Math.round((s.appearance.opacity || 0.9) * 100)}%` });
+      const rngOp = h('input', { type: 'range', min: '0.3', max: '1', step: '0.05' });
+      rngOp.value = String(s.appearance.opacity || 0.9);
+      rngOp.addEventListener('input', () => {
+        opVal.textContent = `${Math.round(Number(rngOp.value) * 100)}%`;
+        window.api.win.setOpacity(Number(rngOp.value));
+      });
+      rngOp.addEventListener('change', () => save({ appearance: { opacity: Number(rngOp.value) } }));
+
+      const chkNever = checkEl(T.neverTransparent, s.appearance.neverTransparent,
+        (v) => {
+          s.appearance.neverTransparent = v;
+          syncEdgeState();
+          return save({ appearance: { neverTransparent: v } })
+            .then(() => window.api.win.setOpacity(v ? 1 : s.appearance.opacity))
+            .then(() => opts.onRerender && opts.onRerender());
         });
-        const chip = h('button', {
-          class: 'color-chip ics-color-chip calendar-color-chip',
-          type: 'button',
-          title: '點擊改色，右鍵還原預設色',
-          'aria-label': '變更來源顏色'
+
+      const syncOpacityState = (never = Boolean(s.appearance.neverTransparent)) => {
+        const off = Boolean(never);
+        const hint = T.neverTransparentHint || T.neverTransparent || '';
+        [rngOp, selRevealA, selRevealB, dwellInput, edgeSize, cueColor, cueOpacity].forEach((control) => {
+          control.disabled = off;
+          if (off) control.title = hint;
+          else control.removeAttribute('title');
+          const field = control.closest('.field');
+          if (field) {
+            field.classList.toggle('is-disabled', off);
+            if (off) field.title = hint;
+            else field.removeAttribute('title');
+          }
         });
-        const paintChip = () => {
-          const color = src.color || colorForIcsSource(src.id);
-          chip.dataset.value = color;
-          chip.style.background = color;
-          chip.textContent = '';
+        [chkRevealCtrl, chkRevealAlt].forEach((line) => {
+          line.inputEl.disabled = off;
+          if (off) line.title = hint;
+          else line.removeAttribute('title');
+        });
+        Object.keys(zoneBtns).forEach((key) => {
+          zoneBtns[key].disabled = off;
+          if (off) zoneBtns[key].title = hint;
+          else zoneBtns[key].removeAttribute('title');
+        });
+      };
+      const rawRevealMode = String(s.appearance.revealMode || '').toLowerCase();
+      const revealMode = normalizeRevealMode(rawRevealMode);
+      s.appearance.revealMode = revealMode;
+      const revealOptions = [
+        ['hover', T.revealHover], ['none', T.revealNone]
+      ];
+      const onRevealChange = async (v) => {
+        const next = normalizeRevealMode(v);
+        selRevealA.value = next;
+        selRevealB.value = next;
+        s.appearance.revealMode = next;
+        await save({ appearance: { revealMode: next } });
+        syncEdgeState();
+      };
+      const selRevealA = selectEl(revealOptions, revealMode, onRevealChange);
+      const selRevealB = selectEl(revealOptions, revealMode, onRevealChange);
+      const legacyRevealHint = h('div', {
+        class: 'hint',
+        hidden: rawRevealMode !== 'click' && rawRevealMode !== 'disabled'
+      }, T.revealLegacyClick || '');
+
+      /* ================= 顯示與視窗 ================= */
+      const displays = await window.api.win.displays();
+      const dispOpts = displays.map((d) => [d.id, `${d.label}${d.primary ? T.primaryDisplaySuffix : ''}`]);
+      const selDisp = selectEl(dispOpts, s.window.displayId || (displays[0] && displays[0].id),
+        async (v) => {
+          await save({ window: { displayId: v } });
+          await window.api.win.moveToDisplay(v);
+        });
+
+      let desktopChecked = Boolean(s.window.desktopSize);
+      const syncDesktopChecks = () => {
+        chkDesktopDisplay.inputEl.checked = desktopChecked;
+      };
+      const onDesktopChange = async (v) => {
+        desktopChecked = v;
+        syncDesktopChecks();
+        await save({ window: { desktopSize: v } });
+        await window.api.win.setDesktopSize(v);
+      };
+      const chkDesktopDisplay = checkEl(T.desktopSize, desktopChecked, onDesktopChange);
+
+      const chkLock = checkEl(T.allowDragResize, !s.appearance.locked, async (v) => {
+        await save({ appearance: { locked: !v } });
+        await window.api.win.setLocked(!v);
+        document.getElementById('app').classList.toggle('locked', !v);
+      });
+
+      const chkSnap = checkEl(T.allowSnap, s.appearance.snapEdge !== false,
+        async (v) => { await save({ appearance: { snapEdge: v } }); });
+
+      /* 釘選＝常駐最上層，避免被其他視窗遮蓋；取消後回到一般層級 */
+      const chkPin = checkEl(T.pinTop, Boolean(s.alwaysOnTop),
+        async (v) => {
+          s.alwaysOnTop = v;
+          await window.api.win.alwaysOnTop(v);
+          if (opts.onChanged) opts.onChanged(await window.api.settings.get());
+        });
+
+      const revealMods = Object.assign({ ctrl: false, alt: false }, s.appearance.revealMods || {});
+      const modHint = h('div', { class: 'hint' }, T.modBothHint || '');
+      const syncModHint = () => {
+        const both = Boolean(revealMods.ctrl && revealMods.alt);
+        modHint.hidden = !both;
+        const bothHint = T.ctrlAltHoverHint || T.modBothHint || '';
+        /* 底部藍字按實際勾選組合取文案，雙勾時明確要求同時按住 Ctrl + Alt。 */
+        chkRevealCtrl.dataset.help = both ? bothHint : T.ctrlHoverHint;
+        chkRevealAlt.dataset.help = both ? bothHint : T.altHoverHint;
+      };
+      const revealModsPrefix = T.revealModsPrefix
+        ? h('span', { class: 'cue-checks-prefix', text: T.revealModsPrefix })
+        : null;
+      const chkRevealCtrl = checkEl(T.ctrlHover, revealMods.ctrl,
+        (v) => { revealMods.ctrl = v; syncModHint(); return save({ appearance: { revealMods: { ctrl: v, alt: revealMods.alt } } }); },
+        T.ctrlHoverHint);
+      const chkRevealAlt = checkEl(T.altHover, revealMods.alt,
+        (v) => { revealMods.alt = v; syncModHint(); return save({ appearance: { revealMods: { ctrl: v, alt: revealMods.alt } } }); },
+        T.altHoverHint);
+      syncModHint();
+
+      const dwellInput = h('input', { type: 'number', min: '0', max: '2000', step: '50' });
+      dwellInput.value = String(Number(s.appearance.edgeDwellMs) || 0);
+      dwellInput.addEventListener('change', () => {
+        const v = Math.max(0, Math.min(2000, Number(dwellInput.value) || 0));
+        dwellInput.value = String(v);
+        s.appearance.edgeDwellMs = v;
+        save({ appearance: { edgeDwellMs: v } });
+      });
+
+      const edgeSize = h('input', { type: 'number', min: '0', max: '64', step: '1' });
+      edgeSize.value = String(Number(s.appearance.edgeTriggerSize) || 0);
+      edgeSize.addEventListener('change', () => {
+        const v = Math.max(0, Math.min(64, Number(edgeSize.value) || 0));
+        edgeSize.value = String(v);
+        s.appearance.edgeTriggerSize = v;
+        save({ appearance: { edgeTriggerSize: v } });
+        syncEdgeState();
+      });
+
+      const cueColor = colorEl(s.appearance.edgeCueColor || '#5b9dd9',
+        (v) => save({ appearance: { edgeCueColor: v } }));
+
+      const cuePctRaw = Math.round((s.appearance.edgeCueOpacity == null ? 0.85 : s.appearance.edgeCueOpacity) * 100);
+      const cuePct = Number.isFinite(cuePctRaw) ? Math.max(1, Math.min(100, cuePctRaw)) : 50;
+      let lastValidCuePct = cuePct;
+      let lastSavedCuePct = cuePct;
+      const cueOpacity = h('input', { type: 'number', min: '1', max: '100', step: '1', class: 'cue-opacity-input' });
+      cueOpacity.value = String(cuePct);
+
+      const cuePctFromInput = () => {
+        const raw = String(cueOpacity.value).trim();
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : null;
+      };
+
+      /* 輸入過程中只更新預覽，不重寫輸入框，允許先輸入 3 再補成 30 */
+      const previewCueOpacity = () => {
+        const pct = cuePctFromInput();
+        if (pct == null) return;
+        document.documentElement.style.setProperty('--edge-cue-opacity', String(pct / 100));
+      };
+
+      /* 失焦或變更時再 clamp 並儲存；空白/非數字回填上一個合法值 */
+      const commitCueOpacity = () => {
+        const raw = String(cueOpacity.value).trim();
+        const n = raw ? Number(raw) : NaN;
+        const valid = raw !== '' && Number.isFinite(n);
+        const pct = valid ? Math.max(1, Math.min(100, n)) : lastValidCuePct;
+        cueOpacity.value = String(pct);
+        lastValidCuePct = pct;
+        s.appearance.edgeCueOpacity = pct / 100;
+        document.documentElement.style.setProperty('--edge-cue-opacity', String(pct / 100));
+        if (!valid || pct !== lastSavedCuePct) {
+          lastSavedCuePct = pct;
+          save({ appearance: { edgeCueOpacity: s.appearance.edgeCueOpacity } });
+        }
+      };
+
+      cueOpacity.addEventListener('input', previewCueOpacity);
+      cueOpacity.addEventListener('change', commitCueOpacity);
+      cueOpacity.addEventListener('blur', commitCueOpacity);
+
+      const chkEscUnpin = checkEl(T.escUnpin, s.appearance.escUnpin !== false,
+        (v) => save({ appearance: { escUnpin: v } }),
+        T.escUnpinHint);
+
+      const ZONES = [
+        ['nw', T.zoneNW], ['n', T.zoneN], ['ne', T.zoneNE],
+        ['w', T.zoneW], ['c', T.zoneOff], ['e', T.zoneE],
+        ['sw', T.zoneSW], ['s', T.zoneS], ['se', T.zoneSE]
+      ];
+      const zoneGrid = h('div', { class: 'zone-grid' });
+      const zoneAlert = h('div', { class: 'zone-alert', hidden: 'hidden' },
+        h('div', { class: 'zone-alert-title', text: T.zoneMisfit }),
+        h('div', { class: 'zone-alert-body' }));
+      const zoneHint = h('div', { class: 'hint' });
+      const zoneBtns = {};
+      const zonesOf = (a) => {
+        if (Array.isArray(a.edgeZones) && a.edgeZones.length) return a.edgeZones;
+        return a.edgeZone && a.edgeZone !== 'c' ? [a.edgeZone] : [];
+      };
+      const paintZone = () => {
+        const cur = zonesOf(s.appearance);
+        Object.keys(zoneBtns).forEach((k) => {
+          zoneBtns[k].classList.toggle('on', k === 'c' ? cur.length === 0 : cur.includes(k));
+        });
+      };
+      async function refreshZoneHint() {
+        const zs = zonesOf(s.appearance);
+        const clearWarn = () => Object.keys(zoneBtns).forEach((k) => zoneBtns[k].classList.remove('is-warn'));
+        const size = Math.max(0, Math.min(64, Number(s.appearance.edgeTriggerSize) || 0));
+        if (size <= 0) {
+          clearWarn();
+          zoneAlert.hidden = true;
+          zoneHint.hidden = false;
+          zoneHint.className = 'hint set-bad';
+          zoneHint.textContent = T.zoneZeroHint;
+          return;
+        }
+        if (!zs.length) {
+          clearWarn();
+          zoneAlert.hidden = true;
+          zoneHint.hidden = false;
+          zoneHint.className = 'hint';
+          zoneHint.textContent = T.zoneNoneHint;
+          return;
+        }
+        let b = null;
+        let ds = [];
+        try { b = await window.api.win.getBounds(); ds = await window.api.win.displays(); } catch { /* ignore */ }
+        if (!b || !ds || !ds.length) return;
+        const cx = b.x + b.width / 2;
+        const cy = b.y + b.height / 2;
+        const disp = ds.find((x) => cx >= x.bounds.x && cx < x.bounds.x + x.bounds.width
+          && cy >= x.bounds.y && cy < x.bounds.y + x.bounds.height) || ds[0];
+        const wa = disp.workArea || disp.bounds;
+        const threshold = 24;
+        const near = {
+          n: Math.abs(b.y - wa.y) <= threshold,
+          s: Math.abs(b.y + b.height - (wa.y + wa.height)) <= threshold,
+          w: Math.abs(b.x - wa.x) <= threshold,
+          e: Math.abs(b.x + b.width - (wa.x + wa.width)) <= threshold
         };
-        paintChip();
-        chip.addEventListener('click', () => {
-          window.CW.pickers.colorPicker(chip, src.color || colorForIcsSource(src.id), async (v) => {
-            src.color = v;
+        const zoneEdges = {
+          nw: ['n', 'w'], n: ['n'], ne: ['n', 'e'], w: ['w'], e: ['e'],
+          sw: ['s', 'w'], s: ['s'], se: ['s', 'e']
+        };
+        const spans = ds.some((x) => x !== disp
+          && b.x < x.bounds.x + x.bounds.width && b.x + b.width > x.bounds.x
+          && b.y < x.bounds.y + x.bounds.height && b.y + b.height > x.bounds.y);
+        const warnZones = spans ? zs.slice() : zs.filter((z) => (zoneEdges[z] || []).some((e) => !near[e]));
+        Object.keys(zoneBtns).forEach((k) => zoneBtns[k].classList.toggle('is-warn', warnZones.includes(k)));
+        if (spans) {
+          zoneAlert.hidden = false;
+          zoneAlert.querySelector('.zone-alert-title').textContent = T.zoneMisfit;
+          zoneAlert.querySelector('.zone-alert-body').textContent = '';
+          zoneHint.hidden = true;
+        } else if (warnZones.length) {
+          zoneAlert.hidden = false;
+          zoneAlert.querySelector('.zone-alert-title').textContent = warnZones.length === zs.length
+            ? T.zoneMisfit
+            : T.zoneMisfitPartial;
+          zoneAlert.querySelector('.zone-alert-body').textContent = '';
+          zoneHint.hidden = true;
+        } else {
+          zoneAlert.hidden = true;
+          zoneHint.hidden = false;
+          zoneHint.className = 'hint set-ok';
+          zoneHint.textContent = T.zoneFit;
+        }
+      }
+      ZONES.forEach(([key, text]) => {
+        const b = h('button', { class: 'zone-btn', type: 'button', 'data-help': '可多選要啟用的邊緣或角落方位；中間格「不啟用」與其他方位互斥' },
+          h('span', { text }),
+          h('span', { class: 'zone-mark', text: '' }));
+        b.addEventListener('click', async () => {
+          const cur = zonesOf(s.appearance);
+          const next = key === 'c'
+            ? []
+            : (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]);
+          s.appearance.edgeZones = next;
+          s.appearance.edgeZone = next.length === 1 ? next[0] : 'c';
+          paintZone();
+          await save({ appearance: { edgeZones: next, edgeZone: s.appearance.edgeZone } });
+          refreshZoneHint();
+          syncEdgeState();
+        });
+        zoneBtns[key] = b;
+        zoneGrid.appendChild(b);
+      });
+
+      function syncEdgeState() {
+        const never = Boolean(s.appearance.neverTransparent);
+        syncOpacityState(never);
+        const off = never || zonesOf(s.appearance).length === 0
+          || Math.max(0, Math.min(64, Number(s.appearance.edgeTriggerSize) || 0)) <= 0
+          || s.appearance.revealMode === 'none';
+        const cueHint = never ? (T.neverTransparentHint || '') : (T.cueHelp2 || '');
+        [cueColor, cueOpacity].forEach((control) => {
+          control.disabled = off;
+          if (off) control.title = cueHint;
+          else control.removeAttribute('title');
+          const field = control.closest('.field');
+          if (field) field.classList.toggle('is-disabled', off);
+        });
+      }
+      syncEdgeState();
+
+      panes.display.innerHTML = '';
+      panes.display.append(
+        col(
+          h('div', { class: 'section-title', text: T.sectionView }),
+          h('div', { class: 'theme-locale-row' },
+            h('div', { class: 'theme-locale-col' }, label(T.theme, selTheme)),
+            h('div', { class: 'theme-locale-col' }, label(T.localeLabel, selLocale))
+          ),
+          label(T.viewLabel, selMode),
+          label(T.monthWeeks, selWeeks),
+          label(T.weekStart, selStart),
+          chkWk,
+          chkHi,
+          chkTime,
+          chkAutoStart
+        ),
+        col(
+          h('div', { class: 'section-title', text: T.sectionWindowSize }),
+          chkDesktopDisplay,
+          label(T.displayLabel, selDisp),
+          chkLock,
+          chkSnap,
+          chkSearch,
+          h('div', { class: 'section-title', text: T.markToday }),
+          chkToday,
+          label(T.todayBg, todayBg),
+          label(T.todayColor, todayColor)
+        )
+      );
+
+      /* ================= 釘選置頂與透明度 ================= */
+      panes.pinning.append(
+        col(
+          h('div', { class: 'section-title', text: T.sectionPin }),
+          h('div', { class: 'hint', text: T.pinHint }),
+          chkPin,
+          h('div', { class: 'section-title', text: T.sectionExitBehavior }),
+          chkEscUnpin,
+          h('div', { class: 'hint', text: T.exitHint }),
+          h('div', { class: 'section-title', text: T.sectionOpacity }),
+          label(T.opacityIdle, h('div', { class: 'row', style: 'align-items:center;gap:8px' }, rngOp, opVal)),
+          chkNever,
+          label(T.revealLabel, selRevealB, T.revealHintSync)
+        ),
+        col(
+          h('div', { class: 'section-title', text: T.sectionEdgeWake }),
+          label(T.triggerLabel, selRevealA, T.revealHintMode),
+          legacyRevealHint,
+          h('div', { class: 'cue-checks' }, revealModsPrefix, chkRevealCtrl, chkRevealAlt),
+          modHint,
+          h('div', { class: 'field cue-two-col', 'data-help': T.cueHelp },
+            h('div', { class: 'cue-two-col-item' },
+              h('label', { text: T.dwellLabel }),
+              dwellInput),
+            h('div', { class: 'cue-two-col-item' },
+              h('label', { text: T.edgeSizeLabel }),
+              edgeSize)),
+          h('div', { class: 'field cue-inline', 'data-help': T.cueHelp2 },
+            h('div', { class: 'cue-inline-item' },
+              h('label', { text: T.cueColorLabel }),
+              cueColor),
+            h('div', { class: 'cue-inline-item' },
+              h('label', { text: T.cueOpacityLabel }),
+              cueOpacity)),
+          h('div', { class: 'section-title', text: T.zoneTitle }),
+          zoneGrid,
+          zoneAlert,
+          zoneHint
+        )
+      );
+      paintZone();
+      refreshZoneHint();
+
+      /* ================= 工具列圖示設定 ================= */
+      const behaviors = Object.assign({
+        click: 'bubble', dblclick: 'raiseOnce', rightClick: 'menu',
+        ctrlClick: 'pin', ctrlRightClick: 'menu', hover: 'bubble'
+      }, s.tray.behaviors || {});
+
+      const persistBehavior = async (patch) => {
+        const next = Object.assign({}, s.tray, { behaviors: Object.assign({}, s.tray.behaviors || {}, patch) });
+        await save({ tray: next });
+        await window.api.tray.setBehavior({
+          enabled: next.enabled, trigger: next.trigger, action: next.action, behaviors: next.behaviors
+        });
+      };
+
+      const mkActionSelect = (key, list) => selectEl(
+        list.map(([v, labelKey]) => [v, T[labelKey] || labelKey]),
+        behaviors[key],
+        (v) => persistBehavior({ [key]: v })
+      );
+
+      panes.toolbar.append(
+        col(
+          h('div', { class: 'section-title', text: T.mouseSection }),
+          label(T.leftClick, mkActionSelect('click', ACTIONS)),
+          label(T.leftDoubleClick, mkActionSelect('dblclick', ACTIONS)),
+          label(T.rightClick, mkActionSelect('rightClick', ACTIONS))
+        ),
+        col(
+          h('div', { class: 'section-title', text: T.combosHoverSection }),
+          label(T.ctrlLeftDoubleClick, mkActionSelect('ctrlClick', ACTIONS)),
+          label(T.ctrlRightClick, mkActionSelect('ctrlRightClick', ACTIONS)),
+          label(T.mouseHover, mkActionSelect('hover', HOVER_ACTIONS)),
+          checkEl(T.trayEnabled, s.tray.enabled, async (v) => {
+            await save({ tray: Object.assign({}, s.tray, { enabled: v }) });
+            await window.api.tray.setBehavior({
+              enabled: v, trigger: s.tray.trigger, action: s.tray.action, behaviors: s.tray.behaviors
+            });
+          })
+        )
+      );
+
+      /* ================= 熱鍵設定 ================= */
+      const hotkeys = Object.assign({}, s.hotkey);
+      const localHotkeys = Object.assign({}, s.hotkeyLocal || {});
+      const hkInputs = {};
+      const hkStatus = h('div', { class: 'hint' });
+      const hkLeft = [];
+      const hkRight = [];
+
+      const applyHotkeys = async () => {
+        const payload = {};
+        HOTKEY_ITEMS.forEach(([k]) => { payload[k] = hotkeys[k] || ''; });
+        const r = await window.api.hotkey.setAll(payload);
+        await save({
+          hotkey: Object.assign({}, s.hotkey, payload),
+          hotkeyLocal: Object.assign({}, s.hotkeyLocal || {}, localHotkeys)
+        });
+        hkStatus.textContent = r && r.ok ? T.hotkeyApplied : T.hotkeyFailed((r && r.failed || []).join('、'));
+      };
+
+      const recordInto = (store, key, input) => {
+        input.value = T.pressCombo;
+        input.classList.add('rec');
+        const onKey = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Escape') {
+            input.value = store[key] || '';
+            input.classList.remove('rec');
+            document.removeEventListener('keydown', onKey, true);
+            return;
+          }
+          const acc = accelFromEvent(e);
+          if (!acc) return;
+          store[key] = acc;
+          input.value = acc;
+          input.classList.remove('rec');
+          document.removeEventListener('keydown', onKey, true);
+        };
+        document.addEventListener('keydown', onKey, true);
+      };
+
+      const mkHotkeyRow = (store, key, textKey) => {
+        const input = h('input', { type: 'text', readonly: 'readonly', placeholder: T.clickThenPress });
+        input.value = store[key] || '';
+        input.addEventListener('click', () => recordInto(store, key, input));
+        hkInputs[key] = input;
+        const okBtn = h('button', { class: 'btn primary sm', type: 'button', text: T.confirm });
+        okBtn.addEventListener('click', () => applyHotkeys());
+        const clearBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.clear });
+        clearBtn.addEventListener('click', () => { store[key] = ''; input.value = ''; });
+        return h('div', { class: 'field' },
+          h('label', { text: T[textKey] || textKey }),
+          h('div', { class: 'hotkey-row' }, input, okBtn, clearBtn));
+      };
+
+      HOTKEY_ITEMS.forEach(([key, textKey]) => hkLeft.push(mkHotkeyRow(hotkeys, key, textKey)));
+      LOCAL_HOTKEY_ITEMS.forEach(([key, textKey]) => hkRight.push(mkHotkeyRow(localHotkeys, key, textKey)));
+
+      panes.hotkey.append(
+        col(
+          h('div', { class: 'section-title', text: T.globalHotkeys }),
+          ...hkLeft,
+          hkStatus
+        ),
+        col(
+          h('div', { class: 'section-title' },
+            h('span', { text: T.localHotkeys }),
+            h('span', {
+              text: T.localHotkeyHint,
+              style: 'margin-left:8px;font-weight:400;color:var(--muted);font-size:0.82em'
+            })),
+          ...hkRight
+        )
+      );
+
+      /* ================= 字體設定 ================= */
+      const fontCardUI = h('div', { class: 'font-card', 'data-font-card': 'ui' },
+        h('div', { class: 'font-card-title', text: T.fontPreviewUi }),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-ui fs-status', text: T.syncedCount(9) }),
+          h('span', { class: 'fs-ui fs-search', text: T.searchPlaceholder })),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-ui fs-btn', text: T.fontPreviewOk }),
+          h('span', { class: 'fs-ui fs-btn', text: T.cancel }),
+          h('span', { class: 'fs-ui fs-select', text: T.fontPreviewThisMonth })));
+
+      const fontCardSettings = h('div', { class: 'font-card', 'data-font-card': 'settings' },
+        h('div', { class: 'font-card-title', text: T.fontPreviewPanel }),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-set fs-tab', text: T.tabFont }),
+          h('span', { class: 'fs-set fs-label', text: T.fontPreviewStart }),
+          h('span', { class: 'fs-set fs-input', text: '10:00' })),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-set fs-btn', text: T.fontPreviewOk }),
+          h('span', { class: 'fs-set fs-btn', text: T.cancel }),
+          h('span', { class: 'fs-set fs-check' },
+            h('span', { class: 'fs-box' }), h('span', { text: T.showSearch }))));
+
+      const fontCardCalendar = h('div', { class: 'font-card', 'data-font-card': 'calendar' },
+        h('div', { class: 'font-card-title', text: T.fontPreviewCalendar }),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-tool', text: T.fontPreviewToolbar }),
+          h('span', { class: 'fs-title', text: T.fontPreviewTitle })),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-daynum', text: 'W51' }),
+          h('span', { class: 'fs-week', text: T.fontPreviewWeek }),
+          h('span', { class: 'fs-daynum', text: '18' })),
+        h('div', { class: 'font-card-row' },
+          h('span', { class: 'fs-ev', text: T.fontPreviewSample }),
+          h('span', { class: 'fs-ev fs-hint', text: `10:00–11:30 ${T.fontPreviewSample}` })));
+
+      const syncSketch = () => {
+        const v = s.view;
+        fontCardUI.style.setProperty('--pv-ui', `${v.uiFont || 13}px`);
+        fontCardSettings.style.setProperty('--pv-settings', `${v.settingsFont || 15}px`);
+        fontCardCalendar.style.setProperty('--pv-title', `${v.titleFont || 15}px`);
+        fontCardCalendar.style.setProperty('--pv-toolbar', `${v.toolbarFont || 12}px`);
+        fontCardCalendar.style.setProperty('--pv-event', `${v.eventFont || 12}px`);
+      };
+
+      const mkFontRange = (key, cssVar, min, max, labelText, desc) => {
+        const cur = Number(s.view[key]) || min;
+        const val = h('span', { class: 'font-val', text: `${cur}px` });
+        const rng = h('input', { type: 'range', min: String(min), max: String(max), step: '1' });
+        rng.value = String(cur);
+        const cardId = key === 'uiFont' ? 'ui' : key === 'settingsFont' ? 'settings' : 'calendar';
+        const highlight = () => {
+          document.querySelectorAll('.font-card').forEach((el) => {
+            el.classList.toggle('is-active', el.getAttribute('data-font-card') === cardId);
+          });
+        };
+        rng.addEventListener('mouseenter', highlight);
+        rng.addEventListener('focus', highlight);
+        rng.addEventListener('input', () => {
+          val.textContent = `${rng.value}px`;
+          s.view[key] = Number(rng.value);
+          document.documentElement.style.setProperty(cssVar, `${rng.value}px`);
+          if (key === 'settingsFont') {
+            document.documentElement.style.setProperty('--editor-font', `${rng.value}px`);
+          }
+          syncSketch();
+          highlight();
+        });
+        rng.addEventListener('change', () => save({ view: { [key]: Number(rng.value) } }));
+        return h('div', { class: 'field' },
+          h('label', { text: labelText }, val), rng,
+          h('div', { class: 'hint', text: desc }));
+      };
+
+      const fontControls = h('div', { class: 'font-controls' },
+        mkFontRange('uiFont', '--ui-font', 11, 22, T.fontUiText, T.fontUiDesc),
+        mkFontRange('settingsFont', '--settings-font', 12, 24, T.fontSettingsText, T.fontSettingsDesc),
+        mkFontRange('titleFont', '--title-font', 12, 26, T.fontTitleText, T.fontTitleDesc),
+        mkFontRange('toolbarFont', '--toolbar-font', 10, 20, T.fontToolbarText, T.fontToolbarDesc),
+        mkFontRange('eventFont', '--event-font', 9, 20, T.fontEventText, T.fontEventDesc)
+      );
+
+      const fontPreview = h('div', { class: 'font-preview' },
+        fontCardUI, fontCardSettings, fontCardCalendar);
+
+      panes.font.append(fontControls, fontPreview);
+      syncSketch();
+
+      /* ================= 環境偵測 ================= */
+      const envBox = h('div', { class: 'env-box' });
+      const envActions = h('div', { class: 'env-actions' });
+      const envHint = h('div', { class: 'hint env-hint' });
+
+      panes.env.classList.add('env-pane');
+      panes.env.append(
+        col(
+          h('div', { class: 'section-title', text: T.envOcrTitle }),
+          h('div', { class: 'hint', text: T.envOcrDesc1 }),
+          h('div', { class: 'hint', text: T.envOcrDesc2 }),
+          h('div', { class: 'section-title env-status-title', text: T.envTitle }),
+          envBox,
+          h('div', { class: 'hint', text: T.envLangNote }),
+          envHint,
+          envActions
+        ),
+        col(
+          h('div', { class: 'section-title', text: T.envHowTo }),
+          h('ol', { class: 'env-steps' },
+            h('li', { text: T.envStep1 }),
+            h('li', { text: T.envStep2 }),
+            h('li', { text: T.envStep3 })
+          )
+        )
+      );
+
+      const mkEnvRow = (ok, detail) => h('div', { class: 'env-row' },
+        h('span', { class: ok ? 'env-ok' : 'env-bad', text: ok ? T.envAvailable : T.envUnavailable }),
+        (detail && detail.nodeType) ? detail : h('span', { class: 'env-detail', text: detail || '' }));
+
+      const langBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.envOpenSettings });
+      langBtn.addEventListener('click', async () => {
+        try {
+          const r = await window.api.openExternal('ms-settings:regionlanguage');
+          if (r && r.ok === false) throw new Error('blocked');
+          envHint.textContent = T.envOpenSettingsHint;
+        } catch {
+          envHint.textContent = T.envOpenSettingsFail;
+        }
+      });
+      envActions.append(langBtn);
+
+      window.api.system.ocrStatus().then((r) => {
+        envBox.innerHTML = '';
+        const langs = r.languages || [];
+        const langDetail = h('span', { class: 'env-detail env-detail-langs' });
+        langDetail.append(h('span', { class: 'env-lang-prefix', text: T.envLangsPrefix }));
+        const langList = h('span', { class: 'env-lang-list' });
+        (langs.length ? langs : [T.envNone]).forEach((tag, idx, arr) => {
+          langList.append(h('span', {
+            class: 'env-lang-token',
+            text: tag + (idx < arr.length - 1 ? '、' : '')
+          }));
+        });
+        langDetail.append(langList);
+        envBox.append(
+          mkEnvRow(Boolean(r.ok), r.ok ? T.envEngine : T.envEngineFail),
+          mkEnvRow(langs.length > 0, langDetail)
+        );
+        const hasHant = langs.some((t) => /^zh-Hant/i.test(t));
+        const hasEn = langs.some((t) => /^en/i.test(t));
+        const missing = [];
+        if (!hasHant) missing.push('zh-Hant-TW');
+        if (!hasEn) missing.push('en-US');
+        if (!r.ok) {
+          envHint.textContent = T.envNoEngine;
+        } else if (missing.length) {
+          envHint.textContent = T.envMissingPrefix + missing.join('、') + '。';
+        } else {
+          envHint.textContent = T.envReady;
+        }
+      }).catch(() => { envBox.textContent = T.envDetectFailed; });
+
+      /* ================= Google 帳號 ================= */
+      const gBox = h('div', { class: 'env-box', text: T.bubbleLoading });
+      const gStatus = h('div', { class: 'hint' });
+      const gActions = h('div', { class: 'row acct-actions-row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' });
+      const gCals = h('div', { class: 'cal-list' });
+      const gGroupFilter = h('select');
+      const gGroupRow = h('div', { class: 'field' }, h('label', { text: T.accountGroup }), gGroupFilter);
+      const icsList = h('div', { class: 'cal-list', style: 'max-height:150px' });
+
+      /* ICS 預設色依目前主題反相：dark -> #FFFFFF，light -> #000000 */
+      const colorForIcsSource = () => (
+        document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF'
+      );
+
+      const normalizeIcsKey = (sourceType, value) => {
+        const v = String(value || '').trim();
+        return sourceType === 'file' ? v : v.replace(/\s+/g, '');
+      };
+      const inferIcsLabel = (raw, isUrl) => {
+        try {
+          if (isUrl) {
+            const u = new URL(raw);
+            const last = u.pathname.split('/').filter(Boolean).pop() || '';
+            return decodeURIComponent(last).replace(/\.ics$/i, '') || u.hostname || '未命名行事曆';
+          }
+          const last = String(raw).split(/[\\/]/).filter(Boolean).pop() || '';
+          return last.replace(/\.ics$/i, '') || '未命名行事曆';
+        } catch {
+          return '未命名行事曆';
+        }
+      };
+      let icsErrors = {};
+      let icsSources = Array.isArray(s.icsSources) ? s.icsSources.map((src, idx) => ({
+        id: String(src.id || `ics-${idx + 1}`),
+        label: String(src.label || ''),
+        group: String(src.group || T.icsGroupPlaceholder),
+        enabled: src.enabled !== false,
+        color: String(src.color || '').trim(),
+        sourceType: src.sourceType === 'file' ? 'file' : 'url',
+        url: String(src.url || ''),
+        path: String(src.path || '')
+      })) : [];
+      if (!icsSources.length && (s.icsUrl || s.icsPath)) {
+        icsSources = [{
+          id: 'ics-legacy',
+          label: '',
+          group: '預設',
+          enabled: true,
+          sourceType: s.icsUrl ? 'url' : 'file',
+          url: String(s.icsUrl || ''),
+          path: String(s.icsPath || '')
+        }];
+      }
+
+      let refreshCalendars = () => {};
+
+      const persistIcsSources = async () => {
+        const res = await window.api.ics.save({ sources: icsSources });
+        if (res && Array.isArray(res.sources)) icsSources = res.sources;
+        s.icsSources = icsSources;
+        s.icsUrl = icsSources[0] && icsSources[0].sourceType === 'url' ? icsSources[0].url : '';
+        s.icsPath = icsSources[0] && icsSources[0].sourceType === 'file' ? icsSources[0].path : '';
+        return res;
+      };
+
+      const icsLabelInput = h('input', { type: 'text', placeholder: '自動命名' });
+      const icsGroupInput = h('input', { type: 'text', placeholder: '預設', value: '預設' });
+      const icsColorBtn = colorEl(colorForIcsSource('ics-new'), () => {});
+      const icsInput = h('input', {
+        type: 'text',
+        placeholder: T.icsUrlOrFile || '貼上 .ics 訂閱網址或選擇本機檔案'
+      });
+      icsInput.value = s.icsUrl || s.icsPath || '';
+      const icsStatus = h('div', { class: 'hint' });
+      let icsEditingId = null;
+
+      const renderIcsList = () => {
+        icsList.innerHTML = '';
+        if (!icsSources.length) {
+          icsList.append(h('div', { class: 'hint', text: '尚未加入 ICS 來源。' }));
+          return;
+        }
+        icsSources.forEach((src) => {
+          const cb = h('input', { type: 'checkbox' });
+          cb.checked = src.enabled !== false;
+          cb.addEventListener('change', async () => {
+            src.enabled = cb.checked;
+            await persistIcsSources();
+            renderIcsList();
+            refreshCalendars();
+            if (opts.onAuthChanged) opts.onAuthChanged();
+          });
+          const chip = h('button', {
+            class: 'color-chip ics-color-chip calendar-color-chip',
+            type: 'button',
+            title: '點擊改色，右鍵還原預設色',
+            'aria-label': '變更來源顏色'
+          });
+          const paintChip = () => {
+            const color = src.color || colorForIcsSource(src.id);
+            chip.dataset.value = color;
+            chip.style.background = color;
+            chip.textContent = '';
+          };
+          paintChip();
+          chip.addEventListener('click', () => {
+            window.CW.pickers.colorPicker(chip, src.color || colorForIcsSource(src.id), async (v) => {
+              src.color = v;
+              paintChip();
+              await persistIcsSources();
+              refreshCalendars();
+              if (opts.onAuthChanged) opts.onAuthChanged();
+            });
+          });
+          chip.addEventListener('contextmenu', async (e) => {
+            e.preventDefault();
+            src.color = '';
             paintChip();
             await persistIcsSources();
             refreshCalendars();
             if (opts.onAuthChanged) opts.onAuthChanged();
           });
+          const del = h('button', { class: 'btn sm icon-btn', type: 'button', title: '刪除', 'aria-label': '刪除', text: '✕' });
+          del.addEventListener('click', async () => {
+            icsSources = icsSources.filter((x) => x.id !== src.id);
+            if (icsEditingId === src.id) icsEditingId = null;
+            await persistIcsSources();
+            renderIcsList();
+            refreshCalendars();
+            if (opts.onAuthChanged) opts.onAuthChanged();
+          });
+          const err = icsErrors[src.id] || '';
+          const statusMatch = /\((\d{3})\)/.exec(err);
+          const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
+          const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
+          const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
+          const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
+          icsList.append(h('div', { class: 'check-line cal-item' }, cb,
+            h('span', { class: 'ics-title', title: detail, text: labelText }),
+            chip, del));
         });
-        chip.addEventListener('contextmenu', async (e) => {
-          e.preventDefault();
-          src.color = '';
-          paintChip();
+      };
+
+      const btnIcsSave = h('button', { class: 'btn primary sm', type: 'button', text: T.saveAndSync || '儲存並同步' });
+      btnIcsSave.addEventListener('click', async () => {
+        const raw = icsInput.value.trim();
+        if (!raw) {
+          icsStatus.textContent = T.icsUrlEmpty || '請填寫 ICS 網址或本機 .ics 路徑。';
+          icsStatus.className = 'hint set-bad';
+          return;
+        }
+        const isUrl = /^https?:\/\//i.test(raw);
+        if (isUrl && /calendar\.google\.com\/calendar\//i.test(raw) && !/\.ics(?:$|[?#])/i.test(raw)) {
+          icsStatus.textContent = T.icsUrlInvalid || '這不是 iCal (.ics) 訂閱網址，請改用整合日曆中的 iCal 網址或匯出本機 .ics 檔';
+          icsStatus.className = 'hint set-bad';
+          return;
+        }
+        const isEditing = Boolean(icsEditingId);
+        const normalized = isUrl ? raw.replace(/\s+/g, '') : raw;
+        const userLabel = icsLabelInput.value.trim();
+        const source = {
+          id: icsEditingId || `ics-${Date.now().toString(36)}`,
+          label: userLabel || inferIcsLabel(normalized, isUrl),
+          group: icsGroupInput.value.trim() || '預設',
+          enabled: true,
+          color: icsColorBtn.dataset.value || colorForIcsSource(icsEditingId || `ics-${Date.now().toString(36)}`),
+          sourceType: isUrl ? 'url' : 'file',
+          url: isUrl ? normalized : '',
+          path: isUrl ? '' : normalized
+        };
+        const keyOf = (x) => normalizeIcsKey(x.sourceType, x.sourceType === 'file' ? x.path : x.url);
+        const sourceKey = keyOf(source);
+        const existing = icsSources.find((x) => x.id !== icsEditingId && keyOf(x) === sourceKey);
+        if (icsEditingId) {
+          icsSources = icsSources.map((x) => (x.id === icsEditingId ? { ...x, ...source } : x));
+          if (existing && existing.id !== icsEditingId) {
+            icsSources = icsSources
+              .filter((x) => x.id !== icsEditingId)
+              .map((x) => (x.id === existing.id ? { ...x, ...source, id: existing.id } : x));
+          }
+        } else if (existing) {
+          icsSources = icsSources.map((x) => (x.id === existing.id ? { ...x, ...source, label: userLabel || x.label || source.label, id: existing.id } : x));
+        } else {
+          icsSources = [...icsSources, source];
+        }
+        icsEditingId = null;
+        btnIcsSave.textContent = T.saveAndSync || '儲存並同步';
+        icsStatus.textContent = T.syncing || '同步中…';
+        icsStatus.className = 'hint';
+        try {
+          let probeError = '';
+          if (!existing) {
+            try {
+              const probe = await window.api.ics.sync({ sources: [source] });
+              const probeErrors = Array.isArray(probe && probe.errors) ? probe.errors : [];
+              const probeLabels = Array.isArray(probe && probe.labels) ? probe.labels : [];
+              const inferred = probeLabels.find((x) => x.id === source.id);
+              if (!userLabel && inferred && inferred.calendarName) {
+                source.label = inferred.calendarName;
+              }
+              if (probeErrors.length) probeError = String(probeErrors[0].message || '');
+            } catch (err) {
+              probeError = String(err.message || err);
+            }
+            if (probeError && (/404/.test(probeError) || /VCALENDAR/i.test(probeError))) {
+              const keep = (await window.api.ui.confirm(
+                T.icsProbeConfirm ? T.icsProbeConfirm(probeError) : `此 ICS 來源下載失敗：${probeError}\n\n要保留這個來源嗎？按「確定」保留，按「取消」不加入。`,
+                { okText: T.confirm || '確認', cancelText: T.cancel || '取消' }
+              )).ok;
+              if (!keep) {
+                icsStatus.textContent = T.icsCancelled || '已取消加入此 ICS 來源。';
+                icsStatus.className = 'hint';
+                return;
+              }
+            }
+          }
           await persistIcsSources();
-          refreshCalendars();
-          if (opts.onAuthChanged) opts.onAuthChanged();
-        });
-        const del = h('button', { class: 'btn sm icon-btn', type: 'button', title: '刪除', 'aria-label': '刪除', text: '✕' });
-        del.addEventListener('click', async () => {
-          icsSources = icsSources.filter((x) => x.id !== src.id);
-          if (icsEditingId === src.id) icsEditingId = null;
-          await persistIcsSources();
+          const res = await window.api.ics.sync({ sources: icsSources });
+          const events = Array.isArray(res) ? res : (res && Array.isArray(res.events) ? res.events : []);
+          const syncErrors = Array.isArray(res && res.errors) ? res.errors : [];
+          icsErrors = {};
+          syncErrors.forEach((e) => { if (e.sourceId) icsErrors[e.sourceId] = String(e.message || ''); });
+          const failedCount = Number(res && res.failed) || syncErrors.length;
+          if (failedCount) {
+            icsStatus.textContent = `已同步 ${events.length} 個行程，${failedCount} 個來源失敗：${syncErrors.map((e) => e.message).join('；')}`;
+            icsStatus.className = 'hint set-bad';
+            setAuthHint(events.length ? (T.statusPartial || '狀態：部分失敗') : (T.statusSyncFailed || '狀態：同步失敗'), 'hint set-bad');
+          } else {
+            icsStatus.textContent = `已同步 ${events.length} 個行程。`;
+            icsStatus.className = 'hint set-ok';
+            setAuthHint(T.statusConnected || '狀態：已連線', 'hint set-ok');
+          }
+          if (!isEditing) {
+            icsInput.value = '';
+            icsLabelInput.value = '';
+            icsColorBtn.setValue(colorForIcsSource('ics-new'));
+          }
           renderIcsList();
           refreshCalendars();
           if (opts.onAuthChanged) opts.onAuthChanged();
-        });
-        const err = icsErrors[src.id] || '';
-        const statusMatch = /\((\d{3})\)/.exec(err);
-        const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
-        const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
-        const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
-        const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
-        icsList.append(h('div', { class: 'check-line cal-item' }, cb,
-          h('span', { class: 'ics-title', title: detail, text: labelText }),
-          chip, del));
-      });
-    };
-
-    const btnIcsSave = h('button', { class: 'btn primary sm', type: 'button', text: T.saveAndSync || '儲存並同步' });
-    btnIcsSave.addEventListener('click', async () => {
-      const raw = icsInput.value.trim();
-      if (!raw) {
-        icsStatus.textContent = T.icsUrlEmpty || '請填寫 ICS 網址或本機 .ics 路徑。';
-        icsStatus.className = 'hint set-bad';
-        return;
-      }
-      const isUrl = /^https?:\/\//i.test(raw);
-      if (isUrl && /calendar\.google\.com\/calendar\//i.test(raw) && !/\.ics(?:$|[?#])/i.test(raw)) {
-        icsStatus.textContent = T.icsUrlInvalid || '這不是 iCal (.ics) 訂閱網址，請改用整合日曆中的 iCal 網址或匯出本機 .ics 檔';
-        icsStatus.className = 'hint set-bad';
-        return;
-      }
-      const isEditing = Boolean(icsEditingId);
-      const normalized = isUrl ? raw.replace(/\s+/g, '') : raw;
-      const userLabel = icsLabelInput.value.trim();
-      const source = {
-        id: icsEditingId || `ics-${Date.now().toString(36)}`,
-        label: userLabel || inferIcsLabel(normalized, isUrl),
-        group: icsGroupInput.value.trim() || '預設',
-        enabled: true,
-        color: icsColorBtn.dataset.value || colorForIcsSource(icsEditingId || `ics-${Date.now().toString(36)}`),
-        sourceType: isUrl ? 'url' : 'file',
-        url: isUrl ? normalized : '',
-        path: isUrl ? '' : normalized
-      };
-      const keyOf = (x) => normalizeIcsKey(x.sourceType, x.sourceType === 'file' ? x.path : x.url);
-      const sourceKey = keyOf(source);
-      const existing = icsSources.find((x) => x.id !== icsEditingId && keyOf(x) === sourceKey);
-      if (icsEditingId) {
-        icsSources = icsSources.map((x) => (x.id === icsEditingId ? { ...x, ...source } : x));
-        if (existing && existing.id !== icsEditingId) {
-          icsSources = icsSources
-            .filter((x) => x.id !== icsEditingId)
-            .map((x) => (x.id === existing.id ? { ...x, ...source, id: existing.id } : x));
-        }
-      } else if (existing) {
-        icsSources = icsSources.map((x) => (x.id === existing.id ? { ...x, ...source, label: userLabel || x.label || source.label, id: existing.id } : x));
-      } else {
-        icsSources = [...icsSources, source];
-      }
-      icsEditingId = null;
-      btnIcsSave.textContent = T.saveAndSync || '儲存並同步';
-      icsStatus.textContent = T.syncing || '同步中…';
-      icsStatus.className = 'hint';
-      try {
-        let probeError = '';
-        if (!existing) {
-          try {
-            const probe = await window.api.ics.sync({ sources: [source] });
-            const probeErrors = Array.isArray(probe && probe.errors) ? probe.errors : [];
-            const probeLabels = Array.isArray(probe && probe.labels) ? probe.labels : [];
-            const inferred = probeLabels.find((x) => x.id === source.id);
-            if (!userLabel && inferred && inferred.calendarName) {
-              source.label = inferred.calendarName;
-            }
-            if (probeErrors.length) probeError = String(probeErrors[0].message || '');
-          } catch (err) {
-            probeError = String(err.message || err);
-          }
-          if (probeError && (/404/.test(probeError) || /VCALENDAR/i.test(probeError))) {
-            const keep = (await window.api.ui.confirm(
-              T.icsProbeConfirm ? T.icsProbeConfirm(probeError) : `此 ICS 來源下載失敗：${probeError}\n\n要保留這個來源嗎？按「確定」保留，按「取消」不加入。`,
-              { okText: T.confirm || '確認', cancelText: T.cancel || '取消' }
-            )).ok;
-            if (!keep) {
-              icsStatus.textContent = T.icsCancelled || '已取消加入此 ICS 來源。';
-              icsStatus.className = 'hint';
-              return;
-            }
-          }
-        }
-        await persistIcsSources();
-        const res = await window.api.ics.sync({ sources: icsSources });
-        const events = Array.isArray(res) ? res : (res && Array.isArray(res.events) ? res.events : []);
-        const syncErrors = Array.isArray(res && res.errors) ? res.errors : [];
-        icsErrors = {};
-        syncErrors.forEach((e) => { if (e.sourceId) icsErrors[e.sourceId] = String(e.message || ''); });
-        const failedCount = Number(res && res.failed) || syncErrors.length;
-        if (failedCount) {
-          icsStatus.textContent = `已同步 ${events.length} 個行程，${failedCount} 個來源失敗：${syncErrors.map((e) => e.message).join('；')}`;
+        } catch (err) {
+          icsStatus.textContent = T.syncFailedPrefix + String(err.message || err);
           icsStatus.className = 'hint set-bad';
-          setAuthHint(events.length ? (T.statusPartial || '狀態：部分失敗') : (T.statusSyncFailed || '狀態：同步失敗'), 'hint set-bad');
-        } else {
-          icsStatus.textContent = `已同步 ${events.length} 個行程。`;
-          icsStatus.className = 'hint set-ok';
-          setAuthHint(T.statusConnected || '狀態：已連線', 'hint set-ok');
         }
-        if (!isEditing) {
-          icsInput.value = '';
-          icsLabelInput.value = '';
-          icsColorBtn.setValue(colorForIcsSource('ics-new'));
+      });
+
+      const btnPickIcs = h('button', { class: 'btn', type: 'button', text: T.chooseIcsFile });
+      btnPickIcs.addEventListener('click', async () => {
+        try {
+          const r = await window.api.ics.pick();
+          if (!r || r.canceled) return;
+          if (r.error) throw new Error(r.error);
+          icsInput.value = r.path;
+          icsStatus.textContent = T.icsPicked;
+          icsStatus.className = 'hint';
+        } catch (err) {
+          icsStatus.textContent = T.readFailedPrefix + String(err.message || err);
+          icsStatus.className = 'hint set-bad';
         }
-        renderIcsList();
-        refreshCalendars();
-        if (opts.onAuthChanged) opts.onAuthChanged();
-      } catch (err) {
-        icsStatus.textContent = T.syncFailedPrefix + String(err.message || err);
-        icsStatus.className = 'hint set-bad';
-      }
-    });
+      });
 
-    const btnPickIcs = h('button', { class: 'btn', type: 'button', text: T.chooseIcsFile });
-    btnPickIcs.addEventListener('click', async () => {
-      try {
-        const r = await window.api.ics.pick();
-        if (!r || r.canceled) return;
-        if (r.error) throw new Error(r.error);
-        icsInput.value = r.path;
-        icsStatus.textContent = T.icsPicked;
-        icsStatus.className = 'hint';
-      } catch (err) {
-        icsStatus.textContent = T.readFailedPrefix + String(err.message || err);
-        icsStatus.className = 'hint set-bad';
-      }
-    });
-
-    const btnConnect = h('button', { class: 'btn primary sm', type: 'button', text: T.connectGoogle || '連線 Google 帳號' });
-    btnConnect.disabled = true;
-    btnConnect.title = T.checkingClientId || '正在檢查 OAuth Client ID…';
-    const clientIdInput = h('input', { type: 'password', placeholder: 'xxx.apps.googleusercontent.com', autocomplete: 'off' });
-    const clientSecretInput = h('input', { type: 'password', placeholder: T.clientSecretPlaceholder || '選填（留空不變）', autocomplete: 'off' });
-    const btnSaveClientId = h('button', { class: 'btn sm', type: 'button', text: T.save || '儲存' });
-    const btnCopyClientId = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientId || '複製 OAuth Client ID' });
-    const btnCopyClientSecret = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientSecret || '複製 OAuth 用戶端密碼' });
-    const copyFieldValue = async (input, btn) => {
-      const value = String(input.value || '').trim();
-      if (!value) return;
-      try {
-        await navigator.clipboard.writeText(value);
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = value;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      }
-      btn.textContent = '✓';
-      btn.title = T.copied || '已複製';
-      setTimeout(() => { btn.textContent = '⧉'; btn.title = T.copy || '複製'; }, 1200);
-    };
-    const syncCopyState = (input, btn) => {
-      btn.disabled = !String(input.value || '').trim();
-    };
-    btnCopyClientId.addEventListener('click', () => copyFieldValue(clientIdInput, btnCopyClientId));
-    btnCopyClientSecret.addEventListener('click', () => copyFieldValue(clientSecretInput, btnCopyClientSecret));
-    clientIdInput.addEventListener('input', () => syncCopyState(clientIdInput, btnCopyClientId));
-    clientSecretInput.addEventListener('input', () => syncCopyState(clientSecretInput, btnCopyClientSecret));
-    syncCopyState(clientIdInput, btnCopyClientId);
-    syncCopyState(clientSecretInput, btnCopyClientSecret);
-    const clientIdBox = h('div', { class: 'field' },
-      h('div', { class: 'oauth-row' },
-        h('div', { class: 'field oauth-field' },
-          h('label', { text: T.clientId || 'OAuth Client ID' }),
-          h('div', { class: 'row oauth-input-row' }, clientIdInput, btnCopyClientId)
-        ),
-        h('div', { class: 'field oauth-field' },
-          h('label', { text: T.clientSecretOptional || 'OAuth 密碼（選填）' }),
-          h('div', { class: 'row oauth-input-row' }, clientSecretInput, btnCopyClientSecret)
-        )
-      ),
-      h('div', {
-        class: 'hint',
-        text: T.pkceHint || '桌面端優先使用 PKCE；需要時再填 OAuth 用戶端密碼。',
-        title: T.pkceHintTitle || '桌面端優先使用 PKCE；僅當 Google 要求 OAuth 用戶端密碼時才需填寫，填寫後請妥善保管。'
-      }),
-      h('div', { class: 'row', style: 'margin-top:6px' }, btnSaveClientId)
-    );
-
-    const syncAuthActions = (st) => {
-      const has = Boolean(st && st.hasClientId);
-      btnConnect.hidden = !has;
-      btnConnect.disabled = !has;
-      btnConnect.title = has ? '' : T.clientIdMissing;
-      if (has) clientIdInput.value = st.clientId || '';
-      clientSecretInput.value = '';
-      clientSecretInput.placeholder = st && st.hasSecret ? T.clientSecretSaved : T.clientSecretPlaceholder;
+      const btnConnect = h('button', { class: 'btn primary sm', type: 'button', text: T.connectGoogle || '連線 Google 帳號' });
+      btnConnect.disabled = true;
+      btnConnect.title = T.checkingClientId || '正在檢查 OAuth Client ID…';
+      const clientIdInput = h('input', { type: 'password', placeholder: 'xxx.apps.googleusercontent.com', autocomplete: 'off' });
+      const clientSecretInput = h('input', { type: 'password', placeholder: T.clientSecretPlaceholder || '選填（留空不變）', autocomplete: 'off' });
+      const btnSaveClientId = h('button', { class: 'btn sm', type: 'button', text: T.save || '儲存' });
+      const btnCopyClientId = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientId || '複製 OAuth Client ID' });
+      const btnCopyClientSecret = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientSecret || '複製 OAuth 用戶端密碼' });
+      const copyFieldValue = async (input, btn) => {
+        const value = String(input.value || '').trim();
+        if (!value) return;
+        try {
+          await navigator.clipboard.writeText(value);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = value;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        btn.textContent = '✓';
+        btn.title = T.copied || '已複製';
+        setTimeout(() => { btn.textContent = '⧉'; btn.title = T.copy || '複製'; }, 1200);
+      };
+      const syncCopyState = (input, btn) => {
+        btn.disabled = !String(input.value || '').trim();
+      };
+      btnCopyClientId.addEventListener('click', () => copyFieldValue(clientIdInput, btnCopyClientId));
+      btnCopyClientSecret.addEventListener('click', () => copyFieldValue(clientSecretInput, btnCopyClientSecret));
+      clientIdInput.addEventListener('input', () => syncCopyState(clientIdInput, btnCopyClientId));
+      clientSecretInput.addEventListener('input', () => syncCopyState(clientSecretInput, btnCopyClientSecret));
       syncCopyState(clientIdInput, btnCopyClientId);
       syncCopyState(clientSecretInput, btnCopyClientSecret);
-      if (!has && !gStatus.textContent) {
-        gStatus.textContent = T.notConnectedGoogle;
-      }
-    };
+      const clientIdBox = h('div', { class: 'field' },
+        h('div', { class: 'oauth-row' },
+          h('div', { class: 'field oauth-field' },
+            h('label', { text: T.clientId || 'OAuth Client ID' }),
+            h('div', { class: 'row oauth-input-row' }, clientIdInput, btnCopyClientId)
+          ),
+          h('div', { class: 'field oauth-field' },
+            h('label', { text: T.clientSecretOptional || 'OAuth 密碼（選填）' }),
+            h('div', { class: 'row oauth-input-row' }, clientSecretInput, btnCopyClientSecret)
+          )
+        ),
+        h('div', {
+          class: 'hint',
+          text: T.pkceHint || '桌面端優先使用 PKCE；需要時再填 OAuth 用戶端密碼。',
+          title: T.pkceHintTitle || '桌面端優先使用 PKCE；僅當 Google 要求 OAuth 用戶端密碼時才需填寫，填寫後請妥善保管。'
+        }),
+        h('div', { class: 'row', style: 'margin-top:6px' }, btnSaveClientId)
+      );
 
-    const authPhaseText = (st) => {
-      if (!st) return '';
-      if (st.phase === 'authorizing') return T.authorizing;
-      if (st.phase === 'exchanging') return T.authExchanging || T.connecting;
-      if (st.phase === 'validating' || st.phase === 'validated') return T.authValidating || T.connecting;
-      if (st.phase === 'loadingCalendars') return T.authLoadingCalendars || T.connecting;
-      return '';
-    };
-
-    btnConnect.addEventListener('click', async () => {
-      if (btnConnect.disabled) return;
-      let finished = false;
-      let timeoutId = null;
-
-      const finish = async (st) => {
-        if (finished) return;
-        finished = true;
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-          timeoutId = null;
+      const syncAuthActions = (st) => {
+        const has = Boolean(st && st.hasClientId);
+        btnConnect.hidden = !has;
+        btnConnect.disabled = !has;
+        btnConnect.title = has ? '' : T.clientIdMissing;
+        if (has) clientIdInput.value = st.clientId || '';
+        clientSecretInput.value = '';
+        clientSecretInput.placeholder = st && st.hasSecret ? T.clientSecretSaved : T.clientSecretPlaceholder;
+        syncCopyState(clientIdInput, btnCopyClientId);
+        syncCopyState(clientSecretInput, btnCopyClientSecret);
+        if (!has && !gStatus.textContent) {
+          gStatus.textContent = T.notConnectedGoogle;
         }
+      };
+
+      const authPhaseText = (st) => {
+        if (!st) return '';
+        if (st.phase === 'authorizing') return T.authorizing;
+        if (st.phase === 'exchanging') return T.authExchanging || T.connecting;
+        if (st.phase === 'validating' || st.phase === 'validated') return T.authValidating || T.connecting;
+        if (st.phase === 'loadingCalendars') return T.authLoadingCalendars || T.connecting;
+        return '';
+      };
+
+      btnConnect.addEventListener('click', async () => {
+        if (btnConnect.disabled) return;
+        let finished = false;
+        let timeoutId = null;
+
+        const finish = async (st) => {
+          if (finished) return;
+          finished = true;
+          if (timeoutId) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+          if (authStateOff) {
+            authStateOff();
+            authStateOff = null;
+          }
+          const phase = st && st.phase;
+          if (phase === 'connected') {
+            btnConnect.textContent = T.reconnectGoogle || T.connectGoogle;
+            btnConnect.disabled = false;
+            gStatus.className = 'hint set-ok';
+            gStatus.title = '';
+            gStatus.textContent = T.authSuccess;
+            let rendered = null;
+            try {
+              rendered = await renderGoogle({ keepStatus: true });
+            } catch (err) {
+              gStatus.textContent = T.authConnectedCalendarFailed + String(err.message || err);
+              gStatus.className = 'hint set-bad';
+              gStatus.title = String(err.message || err);
+            }
+            if (rendered && rendered.calendarLoadError) {
+              gStatus.textContent = T.authConnectedCalendarFailed + rendered.calendarLoadError;
+              gStatus.className = 'hint set-bad';
+              gStatus.title = rendered.calendarLoadError;
+            } else if (rendered) {
+              gStatus.textContent = T.authSuccess;
+              gStatus.className = 'hint set-ok';
+            }
+            if (opts.onAuthChanged) {
+              try {
+                await opts.onAuthChanged();
+              } catch (err) {
+                console.error('[settings] auth refresh failed', err);
+              }
+            }
+            return;
+          }
+          const msg = String((st && st.error)
+            || (phase === 'timeout' ? (T.authTimeout || '授權逾時，請重試。') : (T.authCancelled || '授權已取消。')));
+          gStatus.textContent = T.connectFailedPrefix + msg;
+          gStatus.className = 'hint set-bad';
+          gStatus.title = msg;
+          if (gBox) {
+            gBox.innerHTML = '';
+            gBox.append(h('div', { class: 'hint set-bad', text: T.connectFailedPrefix + msg }));
+          }
+          setAuthHint(T.statusConnectFailed, 'hint set-bad');
+          authEl.title = msg;
+          btnConnect.textContent = T.retryConnect || T.connectGoogle;
+          btnConnect.disabled = false;
+        };
+
+        btnConnect.disabled = true;
+        btnConnect.textContent = T.connecting;
+        gStatus.textContent = T.authorizing;
+        gStatus.className = 'hint';
+        gStatus.title = '';
         if (authStateOff) {
           authStateOff();
           authStateOff = null;
         }
-        const phase = st && st.phase;
-        if (phase === 'connected') {
-          btnConnect.textContent = T.reconnectGoogle || T.connectGoogle;
-          btnConnect.disabled = false;
-          gStatus.className = 'hint set-ok';
-          gStatus.title = '';
-          gStatus.textContent = T.authSuccess;
-          let rendered = null;
-          try {
-            rendered = await renderGoogle({ keepStatus: true });
-          } catch (err) {
-            gStatus.textContent = T.authConnectedCalendarFailed + String(err.message || err);
-            gStatus.className = 'hint set-bad';
-            gStatus.title = String(err.message || err);
-          }
-          if (rendered && rendered.calendarLoadError) {
-            gStatus.textContent = T.authConnectedCalendarFailed + rendered.calendarLoadError;
-            gStatus.className = 'hint set-bad';
-            gStatus.title = rendered.calendarLoadError;
-          } else if (rendered) {
-            gStatus.textContent = T.authSuccess;
-            gStatus.className = 'hint set-ok';
-          }
-          if (opts.onAuthChanged) {
-            try {
-              await opts.onAuthChanged();
-            } catch (err) {
-              console.error('[settings] auth refresh failed', err);
+        authStateOff = window.api.auth.onState((st) => {
+          if (!st || finished) return;
+          if (st.phase === 'connected' || st.phase === 'failed'
+            || st.phase === 'timeout' || st.phase === 'cancelled') {
+            finish(st);
+          } else {
+            const text = authPhaseText(st);
+            if (text) {
+              gStatus.textContent = text;
+              btnConnect.textContent = T.connecting;
             }
           }
-          return;
-        }
-        const msg = String((st && st.error)
-          || (phase === 'timeout' ? (T.authTimeout || '授權逾時，請重試。') : (T.authCancelled || '授權已取消。')));
-        gStatus.textContent = T.connectFailedPrefix + msg;
-        gStatus.className = 'hint set-bad';
-        gStatus.title = msg;
-        if (gBox) {
-          gBox.innerHTML = '';
-          gBox.append(h('div', { class: 'hint set-bad', text: T.connectFailedPrefix + msg }));
-        }
-        setAuthHint(T.statusConnectFailed, 'hint set-bad');
-        authEl.title = msg;
-        btnConnect.textContent = T.retryConnect || T.connectGoogle;
-        btnConnect.disabled = false;
-      };
-
-      btnConnect.disabled = true;
-      btnConnect.textContent = T.connecting;
-      gStatus.textContent = T.authorizing;
-      gStatus.className = 'hint';
-      gStatus.title = '';
-      if (authStateOff) {
-        authStateOff();
-        authStateOff = null;
-      }
-      authStateOff = window.api.auth.onState((st) => {
-        if (!st || finished) return;
-        if (st.phase === 'connected' || st.phase === 'failed'
-          || st.phase === 'timeout' || st.phase === 'cancelled') {
-          finish(st);
-        } else {
-          const text = authPhaseText(st);
-          if (text) {
-            gStatus.textContent = text;
-            btnConnect.textContent = T.connecting;
+        });
+        timeoutId = setTimeout(
+          () => finish({ phase: 'timeout', error: T.authTimeout || '授權逾時，請重試。' }),
+          130000
+        );
+        try {
+          const st = await window.api.auth.status();
+          if (!st.hasClientId) {
+            await finish({ phase: 'failed', error: T.clientIdMissing });
+            return;
           }
+          gStatus.textContent = T.authorizing;
+          const result = await window.api.auth.connect();
+          if (result && result.ok === false) throw new Error(result.error || T.connectFailedPrefix);
+          await finish({ phase: 'connected' });
+        } catch (err) {
+          await finish({ phase: 'failed', error: String((err && (err.message || err)) || err) });
         }
       });
-      timeoutId = setTimeout(
-        () => finish({ phase: 'timeout', error: T.authTimeout || '授權逾時，請重試。' }),
-        130000
-      );
-      try {
-        const st = await window.api.auth.status();
-        if (!st.hasClientId) {
-          await finish({ phase: 'failed', error: T.clientIdMissing });
-          return;
-        }
-        gStatus.textContent = T.authorizing;
-        const result = await window.api.auth.connect();
-        if (result && result.ok === false) throw new Error(result.error || T.connectFailedPrefix);
-        await finish({ phase: 'connected' });
-      } catch (err) {
-        await finish({ phase: 'failed', error: String((err && (err.message || err)) || err) });
-      }
-    });
 
-    btnSaveClientId.addEventListener('click', async () => {
-      const clientId = clientIdInput.value.trim();
-      const clientSecret = clientSecretInput.value.trim();
-      try {
-        const r = await window.api.auth.setClientId(clientId, clientSecret || undefined);
-        if (r && r.ok === false) {
-          gStatus.textContent = r.error || T.clientIdSaveFailed;
-          gStatus.className = 'hint set-bad';
-          return;
-        }
-        s.google = { ...(s.google || {}), clientId };
-        gStatus.textContent = clientId ? T.clientIdSaved : T.clientIdCleared;
-        gStatus.className = 'hint';
-        syncAuthActions({
-          hasClientId: Boolean(clientId),
-          clientId,
-          hasSecret: Boolean(r && r.hasSecret) || Boolean(clientSecret)
-        });
-      } catch (err) {
-        gStatus.textContent = T.saveFailedPrefix + String(err.message || err);
-        gStatus.className = 'hint set-bad';
-      }
-    });
-
-    gActions.append(btnConnect);
-    gGroupFilter.addEventListener('change', () => refreshCalendars());
-
-    const renderGoogle = async (renderOpts = {}) => {
-      const st = await window.api.auth.status();
-      gBox.innerHTML = '';
-      gCals.innerHTML = '';
-      gStatus.textContent = '';
-      syncAuthActions(st);
-      const accounts = st.accounts || [];
-      let allCals = [];
-      let calendarLoadError = '';
-
-      if (!accounts.length) {
-        gBox.append(h('div', { class: 'hint', text: T.notConnectedGoogleHint }));
-      } else {
-        accounts.forEach((a, idx) => {
-          const enabled = a.enabled !== false;
-          const row = h('div', { class: 'acct-row' + (idx === 0 ? ' on' : '') });
-          row.dataset.accountId = a.id;
-          const btnToggle = h('button', { class: 'btn acct-action', type: 'button', text: enabled ? T.disconnect : T.restore });
-          btnToggle.addEventListener('click', async () => {
-            btnToggle.disabled = true;
-            try {
-              const r = await window.api.auth.setAccountEnabled(a.id, !enabled);
-              if (r && r.ok === false) throw new Error(r.error || T.switchFailed);
-              await renderGoogle();
-              if (opts.onAuthChanged) opts.onAuthChanged();
-            } catch (err) {
-              gStatus.textContent = T.switchFailed + String(err.message || err);
-              gStatus.className = 'hint set-bad';
-              gStatus.title = String(err.message || err);
-            } finally {
-              btnToggle.disabled = false;
-            }
-          });
-          const btnRemove = h('button', { class: 'btn danger acct-action', type: 'button', text: T.remove });
-          btnRemove.addEventListener('click', async () => {
-            const label = a.email || a.name || T.accountFallback;
-            const answer = await window.api.ui.confirm(T.confirmRemoveAccount(label), {
-              okText: T.remove || '清除',
-              cancelText: T.cancel || '取消'
-            });
-            if (!answer.ok) return;
-            btnRemove.disabled = true;
-            try {
-              const r = await window.api.auth.disconnect(a.id);
-              if (r && r.ok === false) throw new Error(r.error || T.removeFailed);
-              await renderGoogle();
-              if (opts.onAuthChanged) opts.onAuthChanged();
-            } catch (err) {
-              gStatus.textContent = T.removeFailed + String(err.message || err);
-              gStatus.className = 'hint set-bad';
-              gStatus.title = String(err.message || err);
-            } finally {
-              btnRemove.disabled = false;
-            }
-          });
-          const hasName = Boolean(a.name && a.name !== a.email);
-          row.append(
-            h('div', { class: 'acct-main' },
-              h('span', {
-                class: 'acct-dot ' + (enabled ? 'is-on' : 'is-off'),
-                title: enabled ? T.connected : T.disconnected
-              }),
-              h('span', { class: 'acct-text', title: hasName ? a.name : (a.email || '') },
-                hasName ? h('span', { class: 'acct-title', text: a.name }) : null,
-                h('span', { class: 'acct-email', text: a.email || T.noEmail })
-              )
-            ),
-            h('div', { class: 'acct-ops' }, btnToggle, btnRemove)
-          );
-          gBox.appendChild(row);
-        });
-
+      btnSaveClientId.addEventListener('click', async () => {
+        const clientId = clientIdInput.value.trim();
+        const clientSecret = clientSecretInput.value.trim();
         try {
-          allCals = (await window.api.gcal.calendars()) || [];
+          const r = await window.api.auth.setClientId(clientId, clientSecret || undefined);
+          if (r && r.ok === false) {
+            gStatus.textContent = r.error || T.clientIdSaveFailed;
+            gStatus.className = 'hint set-bad';
+            return;
+          }
+          s.google = { ...(s.google || {}), clientId };
+          gStatus.textContent = clientId ? T.clientIdSaved : T.clientIdCleared;
+          gStatus.className = 'hint';
+          syncAuthActions({
+            hasClientId: Boolean(clientId),
+            clientId,
+            hasSecret: Boolean(r && r.hasSecret) || Boolean(clientSecret)
+          });
         } catch (err) {
-          calendarLoadError = String((err && (err.message || err)) || err);
-          allCals = [];
+          gStatus.textContent = T.saveFailedPrefix + String(err.message || err);
+          gStatus.className = 'hint set-bad';
         }
-      }
+      });
 
-      const renderGroupFilter = () => {
+      gActions.append(btnConnect);
+      gGroupFilter.addEventListener('change', () => refreshCalendars());
+
+      const renderGoogle = async (renderOpts = {}) => {
+        const st = await window.api.auth.status();
+        gBox.innerHTML = '';
+        gCals.innerHTML = '';
+        gStatus.textContent = '';
+        syncAuthActions(st);
+        const accounts = st.accounts || [];
+        let allCals = [];
+        let calendarLoadError = '';
+
+        if (!accounts.length) {
+          gBox.append(h('div', { class: 'hint', text: T.notConnectedGoogleHint }));
+        } else {
+          accounts.forEach((a, idx) => {
+            const enabled = a.enabled !== false;
+            const row = h('div', { class: 'acct-row' + (idx === 0 ? ' on' : '') });
+            row.dataset.accountId = a.id;
+            const btnToggle = h('button', { class: 'btn acct-action', type: 'button', text: enabled ? T.disconnect : T.restore });
+            btnToggle.addEventListener('click', async () => {
+              btnToggle.disabled = true;
+              try {
+                const r = await window.api.auth.setAccountEnabled(a.id, !enabled);
+                if (r && r.ok === false) throw new Error(r.error || T.switchFailed);
+                await renderGoogle();
+                if (opts.onAuthChanged) opts.onAuthChanged();
+              } catch (err) {
+                gStatus.textContent = T.switchFailed + String(err.message || err);
+                gStatus.className = 'hint set-bad';
+                gStatus.title = String(err.message || err);
+              } finally {
+                btnToggle.disabled = false;
+              }
+            });
+            const btnRemove = h('button', { class: 'btn danger acct-action', type: 'button', text: T.remove });
+            btnRemove.addEventListener('click', async () => {
+              const labelText = a.email || a.name || T.accountFallback;
+              const answer = await window.api.ui.confirm(T.confirmRemoveAccount(labelText), {
+                okText: T.remove || '清除',
+                cancelText: T.cancel || '取消'
+              });
+              if (!answer.ok) return;
+              btnRemove.disabled = true;
+              try {
+                const r = await window.api.auth.disconnect(a.id);
+                if (r && r.ok === false) throw new Error(r.error || T.removeFailed);
+                await renderGoogle();
+                if (opts.onAuthChanged) opts.onAuthChanged();
+              } catch (err) {
+                gStatus.textContent = T.removeFailed + String(err.message || err);
+                gStatus.className = 'hint set-bad';
+                gStatus.title = String(err.message || err);
+              } finally {
+                btnRemove.disabled = false;
+              }
+            });
+            const hasName = Boolean(a.name && a.name !== a.email);
+            row.append(
+              h('div', { class: 'acct-main' },
+                h('span', {
+                  class: 'acct-dot ' + (enabled ? 'is-on' : 'is-off'),
+                  title: enabled ? T.connected : T.disconnected
+                }),
+                h('span', { class: 'acct-text', title: hasName ? a.name : (a.email || '') },
+                  hasName ? h('span', { class: 'acct-title', text: a.name }) : null,
+                  h('span', { class: 'acct-email', text: a.email || T.noEmail })
+                )
+              ),
+              h('div', { class: 'acct-ops' }, btnToggle, btnRemove)
+            );
+            gBox.appendChild(row);
+          });
+
+          try {
+            allCals = (await window.api.gcal.calendars()) || [];
+          } catch (err) {
+            calendarLoadError = String((err && (err.message || err)) || err);
+            allCals = [];
+          }
+        }
+
+        const renderGroupFilter = () => {
+          const source = s.sourceType || 'google';
+          const isIcs = source === 'ics';
+          const isLocal = source === 'local';
+          const groups = isLocal
+            ? []
+            : isIcs
+              ? Array.from(new Set(icsSources.map((src) => src.group || T.icsGroupPlaceholder)))
+                  .map((g) => ({ key: `ics:${g}`, label: g }))
+              : accounts.map((a) => ({ key: `google:${a.id}`, label: a.email || a.name || T.googleAccountFallback }));
+          const current = gGroupFilter.value || 'all';
+          gGroupFilter.innerHTML = '';
+          gGroupFilter.append(h('option', { value: 'all', text: T.allGroups }));
+          groups.forEach((g) => gGroupFilter.append(h('option', { value: g.key, text: g.label })));
+          gGroupFilter.value = groups.some((g) => g.key === current) ? current : 'all';
+        };
+
+        const renderCalendars = () => {
+          renderGroupFilter();
+          gCals.innerHTML = '';
+          const filter = gGroupFilter.value || 'all';
+          const source = s.sourceType || 'google';
+          const isIcs = source === 'ics';
+          if (source === 'local') {
+            const chip = colorEl(calendarColorOf('local', ''), async (v) => {
+              await save({ calendarColors: { local: v } });
+              if (opts.onAuthChanged) await opts.onAuthChanged();
+            }, { compact: true, label: T.color || 'Color' });
+            gCals.append(h('div', { class: 'check-line cal-item' },
+              chip,
+              h('label', { class: 'cal-check-label' },
+                h('input', { type: 'checkbox', checked: true, disabled: true }),
+                h('span', { text: T.localCalendarFile }))));
+            return;
+          }
+          if (isIcs) {
+            const icsItems = icsSources.filter((src) => filter === 'all' || filter === `ics:${src.group || T.icsGroupPlaceholder}`);
+            if (!icsItems.length) {
+              gCals.append(h('div', { class: 'hint', text: T.noIcsSourcesHint }));
+              return;
+            }
+            icsItems.forEach((src) => {
+              const cb = h('input', { type: 'checkbox' });
+              cb.checked = src.enabled !== false;
+              cb.addEventListener('change', async () => {
+                src.enabled = cb.checked;
+                await persistIcsSources();
+                renderIcsList();
+                if (opts.onAuthChanged) opts.onAuthChanged();
+              });
+              const chip = colorEl(src.color || colorForIcsSource(src.id), async (v) => {
+                src.color = v;
+                await persistIcsSources();
+                renderIcsList();
+                if (opts.onAuthChanged) opts.onAuthChanged();
+              }, { compact: true, label: T.color || 'Color' });
+              const err = icsErrors[src.id] || '';
+              const statusMatch = /\((\d{3})\)/.exec(err);
+              const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
+              const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
+              const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
+              const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
+              gCals.appendChild(h('div', { class: 'check-line cal-item' },
+                chip,
+                h('label', { class: 'cal-check-label' }, cb,
+                  h('span', { class: 'ics-title', title: detail, text: labelText }))));
+            });
+            return;
+          }
+          const googleList = allCals.filter((c) => filter === 'all' || filter === `google:${c.accountId || ''}`);
+          if (!googleList.length) {
+            gCals.append(h('div', { class: 'hint', text: T.noCalendarsToShow }));
+            return;
+          }
+          googleList.forEach((c) => {
+            const cb = h('input', { type: 'checkbox' });
+            cb.checked = c.selected !== false;
+            cb.addEventListener('change', async () => {
+              const next = allCals
+                .filter((x) => (x.key === c.key ? cb.checked : x.selected !== false))
+                .map((x) => x.key);
+              cb.disabled = true;
+              try {
+                await window.api.gcal.selectCalendars(next);
+                c.selected = cb.checked;
+                if (opts.onAuthChanged) await opts.onAuthChanged();
+              } catch (err) {
+                cb.checked = !cb.checked;
+                gStatus.textContent = T.loadFailedPrefix + String((err && (err.message || err)) || err);
+                gStatus.className = 'hint set-bad';
+              } finally {
+                cb.disabled = false;
+              }
+            });
+            const chip = colorEl(calendarColorOf(c.key, c.color), async (v) => {
+              await save({ calendarColors: { [c.key]: v } });
+              c.color = v;
+              if (opts.onAuthChanged) await opts.onAuthChanged();
+            }, { compact: true, label: T.color || 'Color' });
+            gCals.appendChild(h('div', { class: 'check-line cal-item' },
+              chip,
+              h('label', { class: 'cal-check-label' }, cb, h('span', { text: c.name })),
+              c.writable === false ? h('span', { class: 'cal-ro', text: T.readonly }) : null));
+          });
+        };
+
+        refreshCalendars = renderCalendars;
+        renderCalendars();
+        const activeCount = accounts.filter((a) => a.enabled !== false).length;
+        const statusText = accounts.length
+          ? (activeCount
+              ? T.statusConnectedAccounts(activeCount, accounts.length - activeCount)
+              : T.statusAllDisconnected)
+          : T.statusNotConnectedGoogle;
+        if (!renderOpts.keepStatus) gStatus.textContent = statusText;
+        return { accounts, allCals, calendarLoadError, statusText };
+      };
+
+      const sourceField = h('div', { class: 'field', 'data-help': T.sourceHelp },
+        h('div', { class: 'section-title', text: T.syncSource }),
+        selectEl([
+          ['google', T.googleOption],
+          ['ics', T.icsOption],
+          ['local', T.localOption]
+        ], s.sourceType || 'google', async (v) => {
+          await save({ sourceType: v });
+          syncSourceUI();
+          if (opts.onAuthChanged) opts.onAuthChanged();
+        })
+      );
+
+      const localPath = h('div', {
+        class: 'hint',
+        text: s.local && s.local.dir ? T.currentFolder(s.local.dir) : T.noFolder
+      });
+      const localStatus = h('div', { class: 'hint' });
+      const btnPickLocal = h('button', { class: 'btn', type: 'button', text: T.chooseFolder });
+      btnPickLocal.addEventListener('click', async () => {
+        try {
+          const r = await window.api.local.pickDir();
+          if (!r || r.canceled) return;
+          if (r.error) throw new Error(r.error);
+          s.local = { ...(s.local || {}), dir: r.dir };
+          localPath.textContent = T.currentFolder(r.dir);
+          localStatus.textContent = T.localCreated;
+          localStatus.className = 'hint set-ok';
+          if (opts.onAuthChanged) opts.onAuthChanged();
+        } catch (err) {
+          localStatus.textContent = T.folderFailedPrefix + String(err.message || err);
+          localStatus.className = 'hint set-bad';
+        }
+      });
+      const btnBackupLocal = h('button', { class: 'btn', type: 'button', text: T.backupLocal });
+      btnBackupLocal.addEventListener('click', async () => {
+        try {
+          const r = await window.api.local.backup();
+          if (r && r.ok) {
+            localStatus.textContent = T.backedUp(r.path);
+            localStatus.className = 'hint set-ok';
+          } else if (r && r.error) {
+            localStatus.textContent = T.backupFailedPrefix + r.error;
+            localStatus.className = 'hint set-bad';
+          }
+        } catch (err) {
+          localStatus.textContent = T.backupFailedPrefix + String(err.message || err);
+          localStatus.className = 'hint set-bad';
+        }
+      });
+      const localPane = h('div', null,
+        h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.localCalendar),
+        h('div', { class: 'hint', text: T.localCalendarDesc }),
+        localPath,
+        h('div', { class: 'row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' }, btnPickLocal, btnBackupLocal),
+        localStatus
+      );
+
+      const googleAccountPane = h('div', null,
+        h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.accountTitle),
+        gBox, gStatus, gActions, clientIdBox
+      );
+      const icsExtra = h('div', { class: 'ics-extra', hidden: true },
+        h('div', { class: 'field' }, h('label', { text: T.displayNameOptional }), icsLabelInput),
+        h('div', { class: 'field' }, h('label', { text: T.icsGroupLabel }), icsGroupInput),
+        h('div', { class: 'field' }, h('label', { text: T.icsColorLabel }), icsColorBtn)
+      );
+      const btnIcsMore = h('button', { class: 'btn sm', type: 'button', text: T.moreOptions });
+      btnIcsMore.addEventListener('click', () => {
+        icsExtra.hidden = !icsExtra.hidden;
+        btnIcsMore.textContent = icsExtra.hidden ? T.moreOptions : T.collapseOptions;
+      });
+      const icsPane = h('div', null,
+        h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.icsSubscriptionTitle),
+        h('div', { class: 'warn', text: T.icsReadonlyWarn }),
+        h('div', { class: 'field' }, h('label', { text: T.icsUrlOrFile }), icsInput),
+        h('div', { class: 'row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' }, btnPickIcs, btnIcsMore, btnIcsSave),
+        icsExtra,
+        h('div', { class: 'hint', text: T.noIcsSourcesHint }),
+        icsList,
+        icsStatus
+      );
+      const calTitle = h('div', { class: 'section-title', text: T.calendarsToShow });
+      const googleCalPane = h('div', null, calTitle, gGroupRow, gCals);
+
+      const syncSourceUI = () => {
         const source = s.sourceType || 'google';
         const isIcs = source === 'ics';
         const isLocal = source === 'local';
-        const groups = isLocal
-          ? []
-          : isIcs
-            ? Array.from(new Set(icsSources.map((src) => src.group || T.icsGroupPlaceholder)))
-                .map((g) => ({ key: `ics:${g}`, label: g }))
-            : accounts.map((a) => ({ key: `google:${a.id}`, label: a.email || a.name || T.googleAccountFallback }));
-        const current = gGroupFilter.value || 'all';
-        gGroupFilter.innerHTML = '';
-        gGroupFilter.append(h('option', { value: 'all', text: T.allGroups }));
-        groups.forEach((g) => gGroupFilter.append(h('option', { value: g.key, text: g.label })));
-        gGroupFilter.value = groups.some((g) => g.key === current) ? current : 'all';
+        googleAccountPane.hidden = isIcs || isLocal;
+        icsPane.hidden = !isIcs;
+        localPane.hidden = !isLocal;
+        calTitle.textContent = (isIcs || isLocal) ? T.calendarsShown : T.calendarsToShow;
+        refreshCalendars();
       };
 
-      const renderCalendars = () => {
-        renderGroupFilter();
-        gCals.innerHTML = '';
-        const filter = gGroupFilter.value || 'all';
-        const source = s.sourceType || 'google';
-        const isIcs = source === 'ics';
-        if (source === 'local') {
-          const chip = colorEl(calendarColorOf('local', ''), async (v) => {
-            await save({ calendarColors: { local: v } });
-            if (opts.onAuthChanged) await opts.onAuthChanged();
-          }, { compact: true, label: T.color || 'Color' });
-          gCals.append(h('div', { class: 'check-line cal-item' },
-            chip,
-            h('label', { class: 'cal-check-label' },
-              h('input', { type: 'checkbox', checked: true, disabled: true }),
-              h('span', { text: T.localCalendarFile }))));
-          return;
+      const leftPane = col(sourceField, icsPane, localPane, googleAccountPane);
+      leftPane.style.overflow = 'hidden';
+      leftPane.style.minHeight = '0';
+      const rightPane = col(googleCalPane);
+      rightPane.style.overflow = 'hidden';
+      rightPane.style.minHeight = '0';
+      panes.google.style.overflow = 'hidden';
+      panes.google.append(leftPane, rightPane);
+      syncSourceUI();
+      renderIcsList();
+      renderGoogle().catch(() => { gBox.textContent = T.loadFailed; });
+      if (auth && auth.authState && ['failed', 'timeout', 'cancelled'].includes(auth.authState.phase)) {
+        const msg = String(auth.authState.error || (auth.authState.phase === 'cancelled' ? T.authCancelled : T.authTimeout) || '');
+        if (msg) {
+          gStatus.textContent = T.connectFailedPrefix + msg;
+          gStatus.className = 'hint set-bad';
+          gStatus.title = msg;
         }
-        if (isIcs) {
-          const icsItems = icsSources.filter((src) => filter === 'all' || filter === `ics:${src.group || T.icsGroupPlaceholder}`);
-          if (!icsItems.length) {
-            gCals.append(h('div', { class: 'hint', text: T.noIcsSourcesHint }));
+      }
+
+      /* ================= 組裝 ================= */
+      const btnDone = h('button', { class: 'btn primary', type: 'button', text: T.done });
+      btnDone.addEventListener('click', () => {
+        closeSettings();
+      });
+
+      const btnCancel = h('button', { class: 'btn', type: 'button', text: T.cancel });
+      btnCancel.addEventListener('click', async () => {
+        await window.api.settings.save(s);
+        window.api.win.setOpacity(s.appearance.opacity);
+        closeSettings();
+        if (opts.onChanged) opts.onChanged(await window.api.settings.get());
+      });
+
+      const statusSources = Array.isArray(auth.icsSources) ? auth.icsSources : [];
+      const hasUsableIcsSource = statusSources.some((src) => src && src.enabled !== false);
+      const apiStore = (window.CW && window.CW.api && window.CW.api.store) || {};
+      const lastIcsErrors = Array.isArray(apiStore.icsErrors) ? apiStore.icsErrors : [];
+      const hasIcsEvents = Array.isArray(apiStore.events) && apiStore.events.length > 0;
+      const authStatusText = (auth.sourceType === 'local')
+        ? (auth.localConfigured ? T.statusLocal : T.statusLocalNoDir)
+        : (auth.sourceType === 'ics' && !hasUsableIcsSource)
+          ? T.statusNoIcsSource
+          : (auth.sourceType === 'ics' && lastIcsErrors.length)
+            ? (hasIcsEvents ? T.statusPartial : T.statusSyncFailed)
+            : ((auth.connected || auth.icsConfigured) ? T.statusConnected : T.statusDisconnected);
+      authEl = h('span', { class: 'hint', id: 'set-auth', text: authStatusText });
+      let authBaseText = authEl.textContent;
+      let authBaseClass = authEl.className;
+      authEl.title = authBaseText;
+      restoreAuthHint = () => {
+        authEl.textContent = authBaseText;
+        authEl.className = authBaseClass;
+        authEl.title = authBaseText;
+      };
+      const setAuthHint = (text, cls) => {
+        authBaseText = text || '';
+        authBaseClass = cls || 'hint';
+        restoreAuthHint();
+      };
+
+      const btnBackup = h('button', { class: 'btn', type: 'button', text: T.backupSettings, title: T.backupSettingsTitle });
+      btnBackup.addEventListener('click', async () => {
+        try {
+          const answer = await window.api.ui.confirm(T.backupConfirm, {
+            okText: T.backupSettings || '備份設定',
+            cancelText: T.cancel || '取消'
+          });
+          if (!answer.ok) return;
+          const r = await window.api.settings.exportFile();
+          if (r && r.ok) setAuthHint(T.settingsBackedUp, 'hint set-ok');
+          else if (r && r.error) setAuthHint(T.backupFailed + '：' + r.error, 'hint set-bad');
+        } catch (err) {
+          setAuthHint(T.backupFailed + '：' + String(err.message || err), 'hint set-bad');
+        }
+      });
+
+      const formatRestoreDiff = (summary) => {
+        const parts = [];
+        if (summary && Array.isArray(summary.changed) && summary.changed.length) {
+          parts.push((T.restoreChanged ? T.restoreChanged(summary.changed.length) : `變更 ${summary.changed.length} 項`) + '：' + summary.changed.join('、'));
+        }
+        if (summary && Array.isArray(summary.added) && summary.added.length) {
+          parts.push((T.restoreAdded ? T.restoreAdded(summary.added.length) : `新增 ${summary.added.length} 項`) + '：' + summary.added.join('、'));
+        }
+        if (summary && Array.isArray(summary.removed) && summary.removed.length) {
+          parts.push((T.restoreRemoved ? T.restoreRemoved(summary.removed.length) : `移除 ${summary.removed.length} 項`) + '：' + summary.removed.join('、'));
+        }
+        return parts.join('\n');
+      };
+
+      const btnRestore = h('button', { class: 'btn', type: 'button', text: T.restoreSettings });
+      btnRestore.addEventListener('click', async () => {
+        try {
+          const dry = await window.api.settings.importFile({ dryRun: true });
+          if (!dry || dry.canceled) return;
+          if (!dry.ok) {
+            setAuthHint(T.restoreInvalid + '：' + (dry.error || ''), 'hint set-bad');
             return;
           }
-          icsItems.forEach((src) => {
-            const cb = h('input', { type: 'checkbox' });
-            cb.checked = src.enabled !== false;
-            cb.addEventListener('change', async () => {
-              src.enabled = cb.checked;
-              await persistIcsSources();
-              renderIcsList();
-              if (opts.onAuthChanged) opts.onAuthChanged();
-            });
-            const err = icsErrors[src.id] || '';
-            const statusMatch = /\((\d{3})\)/.exec(err);
-            const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
-            const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
-            const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
-            const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
-            gCals.appendChild(h('div', { class: 'check-line cal-item' },
-              chip,
-              h('label', { class: 'cal-check-label' }, cb,
-                h('span', { class: 'ics-title', title: detail, text: labelText }))));
+          const diffText = formatRestoreDiff(dry.summary);
+          const warnText = Array.isArray(dry.warnings) && dry.warnings.length
+            ? (T.restoreWarnings ? T.restoreWarnings(dry.warnings.join('；')) : '注意：' + dry.warnings.join('；'))
+            : '';
+          if (!diffText) {
+            setAuthHint(T.restoreNoChanges || '備份檔與目前設定沒有差異。', 'hint set-ok');
+            return;
+          }
+          const msg = [
+            T.restoreConfirm ? T.restoreConfirm(diffText) : '即將套用以下設定變更：\n\n' + diffText + '\n\n確定要覆蓋目前設定嗎？',
+            warnText
+          ].filter(Boolean).join('\n\n');
+          const answer = await window.api.ui.confirm(msg, {
+            okText: T.restoreSettings || '讀取備份',
+            cancelText: T.cancel || '取消'
           });
-          return;
+          if (!answer.ok) return;
+          const r = await window.api.settings.importFile({ apply: true, path: dry.path });
+          if (r && r.ok) {
+            s = r.settings;
+            closeSettings();
+            await open(opts);
+          } else if (r && r.error) {
+            setAuthHint(T.readFailed + '：' + r.error, 'hint set-bad');
+          }
+        } catch (err) {
+          setAuthHint(T.readFailed + '：' + String(err.message || err), 'hint set-bad');
         }
-        const googleList = allCals.filter((c) => filter === 'all' || filter === `google:${c.accountId || ''}`);
-        if (!googleList.length) {
-          gCals.append(h('div', { class: 'hint', text: T.noCalendarsToShow }));
-          return;
-        }
-        googleList.forEach((c) => {
-          const cb = h('input', { type: 'checkbox' });
-          cb.checked = c.selected !== false;
-          cb.addEventListener('change', async () => {
-            const next = allCals
-              .filter((x) => (x.key === c.key ? cb.checked : x.selected !== false))
-              .map((x) => x.key);
-            cb.disabled = true;
-            try {
-              await window.api.gcal.selectCalendars(next);
-              c.selected = cb.checked;
-              if (opts.onAuthChanged) await opts.onAuthChanged();
-            } catch (err) {
-              cb.checked = !cb.checked;
-              gStatus.textContent = T.loadFailedPrefix + String((err && (err.message || err)) || err);
-              gStatus.className = 'hint set-bad';
-            } finally {
-              cb.disabled = false;
-            }
-          });
-          const chip = colorEl(calendarColorOf(c.key, c.color), async (v) => {
-            await save({ calendarColors: { [c.key]: v } });
-            c.color = v;
-            if (opts.onAuthChanged) await opts.onAuthChanged();
-          }, { compact: true, label: T.color || 'Color' });
-          gCals.appendChild(h('div', { class: 'check-line cal-item' },
-            chip,
-            h('label', { class: 'cal-check-label' }, cb, h('span', { text: c.name })),
-            c.writable === false ? h('span', { class: 'cal-ro', text: T.readonly }) : null));
-        });
-      };
+      });
 
-      refreshCalendars = renderCalendars;
-      renderCalendars();
-      const activeCount = accounts.filter((a) => a.enabled !== false).length;
-      const statusText = accounts.length
-        ? (activeCount
-            ? T.statusConnectedAccounts(activeCount, accounts.length - activeCount)
-            : T.statusAllDisconnected)
-        : T.statusNotConnectedGoogle;
-      if (!renderOpts.keepStatus) gStatus.textContent = statusText;
-      return { accounts, allCals, calendarLoadError, statusText };
-    };
-
-    const sourceField = h('div', { class: 'field', 'data-help': T.sourceHelp },
-      h('div', { class: 'section-title', text: T.syncSource }),
-      selectEl([
-        ['google', T.googleOption],
-        ['ics', T.icsOption],
-        ['local', T.localOption]
-      ], s.sourceType || 'google', async (v) => {
-        await save({ sourceType: v });
-        syncSourceUI();
-        if (opts.onAuthChanged) opts.onAuthChanged();
-      })
-    );
-
-    const localPath = h('div', {
-      class: 'hint',
-      text: s.local && s.local.dir ? T.currentFolder(s.local.dir) : T.noFolder
-    });
-    const localStatus = h('div', { class: 'hint' });
-    const btnPickLocal = h('button', { class: 'btn', type: 'button', text: T.chooseFolder });
-    btnPickLocal.addEventListener('click', async () => {
-      try {
-        const r = await window.api.local.pickDir();
-        if (!r || r.canceled) return;
-        if (r.error) throw new Error(r.error);
-        s.local = { ...(s.local || {}), dir: r.dir };
-        localPath.textContent = T.currentFolder(r.dir);
-        localStatus.textContent = T.localCreated;
-        localStatus.className = 'hint set-ok';
-        if (opts.onAuthChanged) opts.onAuthChanged();
-      } catch (err) {
-        localStatus.textContent = T.folderFailedPrefix + String(err.message || err);
-        localStatus.className = 'hint set-bad';
-      }
-    });
-    const btnBackupLocal = h('button', { class: 'btn', type: 'button', text: T.backupLocal });
-    btnBackupLocal.addEventListener('click', async () => {
-      try {
-        const r = await window.api.local.backup();
-        if (r && r.ok) {
-          localStatus.textContent = T.backedUp(r.path);
-          localStatus.className = 'hint set-ok';
-        } else if (r && r.error) {
-          localStatus.textContent = T.backupFailedPrefix + r.error;
-          localStatus.className = 'hint set-bad';
-        }
-      } catch (err) {
-        localStatus.textContent = T.backupFailedPrefix + String(err.message || err);
-        localStatus.className = 'hint set-bad';
-      }
-    });
-    const localPane = h('div', null,
-      h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.localCalendar),
-      h('div', { class: 'hint', text: T.localCalendarDesc }),
-      localPath,
-      h('div', { class: 'row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' }, btnPickLocal, btnBackupLocal),
-      localStatus
-    );
-
-    const googleAccountPane = h('div', null,
-      h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.accountTitle),
-      gBox, gStatus, gActions, clientIdBox
-    );
-    const icsExtra = h('div', { class: 'ics-extra', hidden: true },
-      h('div', { class: 'field' }, h('label', { text: T.displayNameOptional }), icsLabelInput),
-      h('div', { class: 'field' }, h('label', { text: T.icsGroupLabel }), icsGroupInput),
-      h('div', { class: 'field' }, h('label', { text: T.icsColorLabel }), icsColorBtn)
-    );
-    const btnIcsMore = h('button', { class: 'btn sm', type: 'button', text: T.moreOptions });
-    btnIcsMore.addEventListener('click', () => {
-      icsExtra.hidden = !icsExtra.hidden;
-      btnIcsMore.textContent = icsExtra.hidden ? T.moreOptions : T.collapseOptions;
-    });
-    const icsPane = h('div', null,
-      h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.icsSubscriptionTitle),
-      h('div', { class: 'warn', text: T.icsReadonlyWarn }),
-      h('div', { class: 'field' }, h('label', { text: T.icsUrlOrFile }), icsInput),
-      h('div', { class: 'row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' }, btnPickIcs, btnIcsMore, btnIcsSave),
-      icsExtra,
-      h('div', { class: 'hint', text: T.noIcsSourcesHint }),
-      icsList,
-      icsStatus
-    );
-    const calTitle = h('div', { class: 'section-title', text: T.calendarsToShow });
-    const googleCalPane = h('div', null, calTitle, gGroupRow, gCals);
-
-    const syncSourceUI = () => {
-      const source = s.sourceType || 'google';
-      const isIcs = source === 'ics';
-      const isLocal = source === 'local';
-      googleAccountPane.hidden = isIcs || isLocal;
-      icsPane.hidden = !isIcs;
-      localPane.hidden = !isLocal;
-      calTitle.textContent = (isIcs || isLocal) ? T.calendarsShown : T.calendarsToShow;
-      refreshCalendars();
-    };
-
-    const leftPane = col(sourceField, icsPane, localPane, googleAccountPane);
-    leftPane.style.overflow = 'hidden';
-    leftPane.style.minHeight = '0';
-    const rightPane = col(googleCalPane);
-    rightPane.style.overflow = 'hidden';
-    rightPane.style.minHeight = '0';
-    panes.google.style.overflow = 'hidden';
-    panes.google.append(leftPane, rightPane);
-    syncSourceUI();
-    renderIcsList();
-    renderGoogle().catch(() => { gBox.textContent = T.loadFailed; });
-    if (auth && auth.authState && ['failed', 'timeout', 'cancelled'].includes(auth.authState.phase)) {
-      const msg = String(auth.authState.error || (auth.authState.phase === 'cancelled' ? T.authCancelled : T.authTimeout) || '');
-      if (msg) {
-        gStatus.textContent = T.connectFailedPrefix + msg;
-        gStatus.className = 'hint set-bad';
-        gStatus.title = msg;
+      modal = h('div', { class: 'modal settings' },
+        h('h3', { text: T.settingsTitle }),
+        h('div', { class: 'modal-body' }, tabsBar, paneWrap),
+        h('div', { class: 'modal-actions' },
+          authEl,
+          btnBackup, btnRestore, btnCancel, btnDone));
+      mask = h('div', { class: 'modal-mask' }, modal);
+      mask.addEventListener('mousedown', (e) => {
+        if (e.target === mask) { closeSettings(); }
+      });
+      openedOk = true;
+    } finally {
+      if (!openedOk) {
+        settingsOpen = false;
+        try { window.api.win.modal(false); } catch { /* ignore */ }
       }
     }
 
-    /* ================= 組裝 ================= */
-    const btnDone = h('button', { class: 'btn primary', type: 'button', text: T.done });
-    btnDone.addEventListener('click', () => {
-      closeSettings();
-    });
-
-    const btnCancel = h('button', { class: 'btn', type: 'button', text: T.cancel });
-    btnCancel.addEventListener('click', async () => {
-      await window.api.settings.save(s);
-      window.api.win.setOpacity(s.appearance.opacity);
-      closeSettings();
-      if (opts.onChanged) opts.onChanged(await window.api.settings.get());
-    });
-
-    const statusSources = Array.isArray(auth.icsSources) ? auth.icsSources : [];
-    const hasUsableIcsSource = statusSources.some((src) => src && src.enabled !== false);
-    const apiStore = (window.CW && window.CW.api && window.CW.api.store) || {};
-    const lastIcsErrors = Array.isArray(apiStore.icsErrors) ? apiStore.icsErrors : [];
-    const hasIcsEvents = Array.isArray(apiStore.events) && apiStore.events.length > 0;
-    const authStatusText = (auth.sourceType === 'local')
-      ? (auth.localConfigured ? T.statusLocal : T.statusLocalNoDir)
-      : (auth.sourceType === 'ics' && !hasUsableIcsSource)
-        ? T.statusNoIcsSource
-        : (auth.sourceType === 'ics' && lastIcsErrors.length)
-          ? (hasIcsEvents ? T.statusPartial : T.statusSyncFailed)
-          : ((auth.connected || auth.icsConfigured) ? T.statusConnected : T.statusDisconnected);
-    const authEl = h('span', { class: 'hint', id: 'set-auth', text: authStatusText });
-    let authBaseText = authEl.textContent;
-    let authBaseClass = authEl.className;
-    authEl.title = authBaseText;
-    const restoreAuthHint = () => {
-      authEl.textContent = authBaseText;
-      authEl.className = authBaseClass;
-      authEl.title = authBaseText;
-    };
-    const setAuthHint = (text, cls) => {
-      authBaseText = text || '';
-      authBaseClass = cls || 'hint';
-      restoreAuthHint();
-    };
-
-    const btnBackup = h('button', { class: 'btn', type: 'button', text: T.backupSettings, title: T.backupSettingsTitle });
-    btnBackup.addEventListener('click', async () => {
-      try {
-        const answer = await window.api.ui.confirm(T.backupConfirm, {
-          okText: T.backupSettings || '備份設定',
-          cancelText: T.cancel || '取消'
-        });
-        if (!answer.ok) return;
-        const r = await window.api.settings.exportFile();
-        if (r && r.ok) setAuthHint(T.settingsBackedUp, 'hint set-ok');
-        else if (r && r.error) setAuthHint(T.backupFailed + '：' + r.error, 'hint set-bad');
-      } catch (err) {
-        setAuthHint(T.backupFailed + '：' + String(err.message || err), 'hint set-bad');
-      }
-    });
-
-    const formatRestoreDiff = (summary) => {
-      const parts = [];
-      if (summary && Array.isArray(summary.changed) && summary.changed.length) {
-        parts.push((T.restoreChanged ? T.restoreChanged(summary.changed.length) : `變更 ${summary.changed.length} 項`) + '：' + summary.changed.join('、'));
-      }
-      if (summary && Array.isArray(summary.added) && summary.added.length) {
-        parts.push((T.restoreAdded ? T.restoreAdded(summary.added.length) : `新增 ${summary.added.length} 項`) + '：' + summary.added.join('、'));
-      }
-      if (summary && Array.isArray(summary.removed) && summary.removed.length) {
-        parts.push((T.restoreRemoved ? T.restoreRemoved(summary.removed.length) : `移除 ${summary.removed.length} 項`) + '：' + summary.removed.join('、'));
-      }
-      return parts.join('\n');
-    };
-
-    const btnRestore = h('button', { class: 'btn', type: 'button', text: T.restoreSettings });
-    btnRestore.addEventListener('click', async () => {
-      try {
-        const dry = await window.api.settings.importFile({ dryRun: true });
-        if (!dry || dry.canceled) return;
-        if (!dry.ok) {
-          setAuthHint(T.restoreInvalid + '：' + (dry.error || ''), 'hint set-bad');
-          return;
-        }
-        const diffText = formatRestoreDiff(dry.summary);
-        const warnText = Array.isArray(dry.warnings) && dry.warnings.length
-          ? (T.restoreWarnings ? T.restoreWarnings(dry.warnings.join('；')) : '注意：' + dry.warnings.join('；'))
-          : '';
-        if (!diffText) {
-          setAuthHint(T.restoreNoChanges || '備份檔與目前設定沒有差異。', 'hint set-ok');
-          return;
-        }
-        const msg = [
-          T.restoreConfirm ? T.restoreConfirm(diffText) : '即將套用以下設定變更：\n\n' + diffText + '\n\n確定要覆蓋目前設定嗎？',
-          warnText
-        ].filter(Boolean).join('\n\n');
-        const answer = await window.api.ui.confirm(msg, {
-          okText: T.restoreSettings || '讀取備份',
-          cancelText: T.cancel || '取消'
-        });
-        if (!answer.ok) return;
-        const r = await window.api.settings.importFile({ apply: true, path: dry.path });
-        if (r && r.ok) {
-          s = r.settings;
-          closeSettings();
-          await open(opts);
-        } else if (r && r.error) {
-          setAuthHint(T.readFailed + '：' + r.error, 'hint set-bad');
-        }
-      } catch (err) {
-        setAuthHint(T.readFailed + '：' + String(err.message || err), 'hint set-bad');
-      }
-    });
-
-    const modal = h('div', { class: 'modal settings' },
-      h('h3', { text: T.settingsTitle }),
-      h('div', { class: 'modal-body' }, tabsBar, paneWrap),
-      h('div', { class: 'modal-actions' },
-        authEl,
-        btnBackup, btnRestore, btnCancel, btnDone));
-    const mask = h('div', { class: 'modal-mask' }, modal);
-    mask.addEventListener('mousedown', (e) => {
-      if (e.target === mask) { closeSettings(); }
-    });
     root.appendChild(mask);
     ICONS.hydrate(mask);
+
     /* 滑入設定項時在底部狀態列顯示說明；移出立即復原，避免殘留 */
     const showHelp = (e) => {
       const t = e.target.closest('[data-help]');
@@ -2040,6 +2052,7 @@ window.CW.settings = (function () {
     paneWrap.addEventListener('mouseover', showHelp);
     paneWrap.addEventListener('mouseout', hideHelp);
     modal.addEventListener('mouseleave', restoreAuthHint);
+
     /* 讓設定面板本身可取得焦點，Esc 才穩定收得到 */
     modal.tabIndex = -1;
     modal.focus();

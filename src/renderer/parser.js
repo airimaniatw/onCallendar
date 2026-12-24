@@ -26,49 +26,110 @@ window.CW.parser = (function () {
   /* OCR 常在中文之間插入空白；僅壓縮中日韓字元之間的空白，保留英文詞間空格。 */
   function compactOcrText(value) {
     return String(value || '')
-      .replace(/([\u3400-\u9FFF])\s+(?=[\u3400-\u9FFF])/g, '$1')
-      .replace(/([\u3400-\u9FFF])\s+(?=[，。、；：！？,.;:!?])/g, '$1')
-      .replace(/([，。、；：！？,.;:!?])\s+(?=[\u3400-\u9FFF])/g, '$1')
+      .replace(/([\u3400-\u9FFF])[ \t\u00A0\u3000]+(?=[\u3400-\u9FFF])/g, '$1')
+      .replace(/([\u3400-\u9FFF])[ \t\u00A0\u3000]+(?=[，。、；：！？,.;:!?])/g, '$1')
+      .replace(/([，。、；：！？,.;:!?])[ \t\u00A0\u3000]+(?=[\u3400-\u9FFF])/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
   }
 
-  /* 單行 OCR 可能把時間、地點、主辦單位全部串在同一行。 */
-  function parseInlineFields(text) {
-    const src = String(text || '').trim();
-    if (!src || /[\r\n]/.test(src)) return null;
-    const labelRe = /(?:演\s*出\s*地\s*點|活\s*動\s*地\s*點|會\s*議\s*地\s*點|地\s*點|地\s*址|位\s*置|時\s*間|日\s*期|主\s*辦\s*單\s*位|location)\s*[:：｜|]/gi;
-    const hits = [...src.matchAll(labelRe)];
-    if (!hits.length) return null;
+  /* 簡體容錯表：只在 normalizeOcrText 入口轉換一次，詞庫與抽取流程一律使用繁體。
+     以碼位書寫，讓原始碼本身不再出現簡體字面量。 */
+  const SIMPLIFIED_MAP = [
+    ['\u9910\u5385', '\u9910\u5ef3'],   /* restaurant */
+    ['\u6d3b\u52a8', '\u6d3b\u52d5'],   /* activity */
+    ['\u5730\u70b9', '\u5730\u9ede'],   /* location */
+    ['\u65f6\u95f4', '\u6642\u9593'],   /* time */
+    ['\u4e3b\u529e', '\u4e3b\u8fa6'],   /* organizer */
+    ['\u534f\u529e', '\u5354\u8fa6'],   /* co-organizer */
+    ['\u8d5e\u52a9', '\u8d0a\u52a9'],   /* sponsor */
+    ['\u5907\u6ce8', '\u5099\u8a3b'],   /* remark */
+    ['\u8bf4\u660e', '\u8aaa\u660e'],   /* note */
+    ['\u7968\u4ef7', '\u7968\u50f9'],   /* ticket price */
+    ['\u8d2d\u7968', '\u8cfc\u7968'],   /* ticket purchase */
+    ['\u63a5\u9a73', '\u63a5\u99c1'],   /* shuttle */
+    ['\u540d\u79f0', '\u540d\u7a31'],   /* name */
+    ['\u6807\u9898', '\u6a19\u984c'],   /* title */
+    ['\u4e3b\u9898', '\u4e3b\u984c'],   /* subject */
+    ['\u573a\u9986', '\u5834\u9928'],   /* venue */
+    ['\u573a\u5730', '\u5834\u5730'],   /* site */
+    ['\u4f1a\u573a', '\u6703\u5834'],   /* hall */
+    ['\u5c55\u573a', '\u5c55\u5834'],   /* exhibition site */
+    ['\u7535\u8bdd', '\u96fb\u8a71'],   /* phone */
+    ['\u5f00\u59cb', '\u958b\u59cb'],   /* begin */
+    ['\u7ed3\u675f', '\u7d50\u675f'],   /* end */
+    ['\u5f00\u5e55', '\u958b\u5e55'],   /* opening */
+    ['\u95ed\u9986', '\u9589\u9928'],   /* closing */
+    ['\u5f00\u573a', '\u958b\u5834'],   /* doors open */
+    ['\u53c2\u89c2', '\u53c3\u89c0'],   /* visit */
+    ['\u8425\u4e1a', '\u71df\u696d'],   /* business hours */
+    ['\u4e3e\u529e', '\u8209\u8fa6'],   /* hold event */
+    ['\u5f00\u653e', '\u958b\u653e'],   /* open */
+    ['\u5c55\u89c8', '\u5c55\u89bd'],   /* exhibition */
+    ['\u53f7', '\u865f'],               /* number suffix */
+    ['\u697c', '\u6a13'],               /* floor */
+    ['\u70b9', '\u9ede'],               /* o'clock */
+    ['\u65f6', '\u6642']                /* hour */
+  ];
 
-    const fields = {};
-    hits.forEach((hit, i) => {
-      const key = hit[0].replace(/\s/g, '').replace(/[:：｜|]/g, '').toLowerCase();
-      const end = i + 1 < hits.length ? hits[i + 1].index : src.length;
-      const value = src.slice(hit.index + hit[0].length, end).trim().replace(/[，,。;；]\s*$/, '');
-      if (!fields[key]) fields[key] = value;
-    });
-
-    const head = compactOcrText(src.slice(0, hits[0].index));
-    let title = head;
-    let detail = '';
-    const split = /^(.{2,20}?)為/.exec(head);
-    if (head.length > 20 && split && split[1].length <= 12) {
-      title = split[1];
-      detail = head.slice(split[1].length);
+  function toTraditional(value) {
+    let out = String(value == null ? '' : value);
+    for (const pair of SIMPLIFIED_MAP) {
+      if (out.indexOf(pair[0]) !== -1) out = out.split(pair[0]).join(pair[1]);
     }
-
-    const location = compactOcrText(fields['地點'] || fields['地点'] || fields['地址'] || fields['位置'] || fields['location']
-      || fields['演出地點'] || fields['活動地點'] || fields['會議地點'] || '');
-    const organizer = compactOcrText(fields['主辦單位'] || fields['主办单位'] || '');
-    const description = [detail, organizer ? '主辦單位：' + organizer : ''].filter(Boolean).join('\n');
-    return { title, location, organizer, description };
+    return out;
   }
 
-  const VENUE_HINTS = ['展演館', '展演中心', '文化中心', '音樂廳', '劇院', '場館', '中心', '廳', '館', 'venue', '会場'];
-  const LOCATION_NEGATIVE_HINTS = ['票價', '票价', '座位', '交通', '接駁', '接驳', '售票', '購票', '购票'];
+  /* 欄位標籤單一真源：繁體為主，英文保留相容；簡體由入口轉換，這裡不列簡體重複項。 */
+  const LABELS = {
+    date: [
+      '活動日期時間', '活動日期', '活動期間', '活動時間', '展覽期間', '展出日期',
+      '展覽日期', '演出日期', '舉辦日期', '開放日期', '有效日期', '展期', '期間', '日期',
+      'DATE & TIME', 'EVENT DATES', 'EVENT DATE', 'DATE RANGE', 'EXHIBITION PERIOD',
+      'EVENT PERIOD', 'DATES', 'DATE', 'PERIOD', 'DURATION', 'FROM', 'UNTIL', 'THROUGH'
+    ],
+    time: [
+      '開放參觀時間', '開放時間', '營業時間', '入場時間', '開場時間', '開演時間',
+      '開始時間', '結束時間', '終演時間', '閉館時間', '參觀時間', '演出時間', '活動時間', '時間',
+      'CHECK-IN', 'CHECKIN', 'DOORS', 'OPENING', 'OPEN', 'START', 'END',
+      'FROM', 'UNTIL', 'TIME', 'DURATION'
+    ],
+    location: [
+      '活動展間', '活動場地', '活動地點', '展覽地點', '展覽場地', '演出地點', '演出場地',
+      '舉辦地點', '地點資訊', '地點', '地址', '會場', '展場', '場館', '場地',
+      'EVENT LOCATION', 'EVENT VENUE', 'EXHIBITION VENUE', 'LOCATION', 'VENUE',
+      'ADDRESS', 'PLACE', 'HALL', 'ROOM', 'FLOOR', 'BUILDING'
+    ],
+    title: [
+      '活動名稱', '活動標題', '標題', '主題', '名稱', 'MEETING',
+      'EVENT NAME', 'TITLE', 'SUBJECT'
+    ],
+    restaurant: ['餐廳', '店名', '店家', 'ORGANIZER', 'HOST'],
+    note: ['注意事項', '備註', '附註', '說明', 'NOTES', 'NOTE', 'REMARKS', 'TBD']
+  };
+
+  const DATE_LABELS = LABELS.date;
+  const TIME_LABELS = LABELS.time;
+  const LOCATION_LABELS = LABELS.location;
+  const TITLE_LABELS = LABELS.title;
+  const NOTE_LABELS = LABELS.note;
+  const INLINE_TITLE_LABELS = LABELS.title;
+  const INLINE_PLACE_LABELS = LABELS.location;
+  const INLINE_NOTE_LABELS = LABELS.note.concat(LABELS.restaurant);
+  const INLINE_RESTAURANT_LABELS = LABELS.restaurant;
+  const INLINE_TIME_LABELS = LABELS.time.concat(LABELS.date);
+
+  const VENUE_HINTS = [
+    '展演館', '展演中心', '文化中心', '音樂廳', '劇院', '場館', '中心', '廳', '館',
+    'venue', 'park', 'garden', 'center', 'centre', 'hall', 'museum', 'gallery',
+    'theater', 'theatre', 'auditorium', 'plaza', 'building', 'room', 'floor', 'meeting', 'checkin', 'check-in'
+  ];
+  const LOCATION_NEGATIVE_HINTS = [
+    '票價', '座位', '交通', '接駁', '售票', '購票',
+    '主辦', '協辦', '贊助', '特別感謝', '公司', '電話'
+  ];
   const NOTE_HINTS = ['注意事項', '附註'];
-  const DATE_CORE = '(\\d{4})\\s*[.\\-/年·・]\\s*(\\d{1,2})\\s*[.\\-/月·・]\\s*(\\d{1,2})\\s*[日號号]?';
+  const DATE_CORE = '(\\d{4})\\s*[.\\-/年·・]\\s*(\\d{1,2})\\s*[.\\-/月·・]\\s*(\\d{1,2})\\s*[日號]?';
   const TIME_CORE = '(\\d{1,2})\\s*[:：]\\s*(\\d{2})(?!\\d)';
   const SHORT_DATE_RE = /(?:^|[^\d])\d{1,2}\s*[\/\-.]\s*\d{1,2}\s*(?:\([^)]*\)|（[^）]*）)?/g;
 
@@ -82,14 +143,16 @@ window.CW.parser = (function () {
   }
 
   function normalizeOcrText(raw) {
-    const original = String(raw == null ? '' : raw);
+    const original = toTraditional(String(raw == null ? '' : raw));
     const text = original
       .replace(/\r\n?/g, '\n')
       .replace(/[：﹕]/g, ':')
+      /* 中文標籤後的雙冒號折成單冒號；URL 的 :// 不受影響。 */
+      .replace(/([\u3400-\u9FFF]{1,12})[ \t\u00A0\u3000]*::+[ \t\u00A0\u3000]*/g, '$1:')
       .replace(/[ \t\u00A0\u3000]+/g, ' ')
-      .replace(/([\u3400-\u9FFF])\s+(?=[\u3400-\u9FFF])/g, '$1')
-      .replace(/([\u3400-\u9FFF])\s+(?=[，。、；：！？,.;:!?])/g, '$1')
-      .replace(/([，。、；：！？,.;:!?])\s+(?=[\u3400-\u9FFF])/g, '$1')
+      .replace(/([\u3400-\u9FFF])[ \t\u00A0\u3000]+(?=[\u3400-\u9FFF])/g, '$1')
+      .replace(/([\u3400-\u9FFF])[ \t\u00A0\u3000]+(?=[，。、；：！？,.;:!?])/g, '$1')
+      .replace(/([，。、；：！？,.;:!?])[ \t\u00A0\u3000]+(?=[\u3400-\u9FFF])/g, '$1')
       .replace(/ *\n */g, '\n')
       .trim();
     return {
@@ -108,19 +171,100 @@ window.CW.parser = (function () {
     return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  function labelKey(name) {
+    return String(name || '').replace(/\s/g, '').toLowerCase();
+  }
+
+  /* 把標籤詞庫組成單一正則片段；含空白的英文標籤（EVENT NAME）允許任意空白。 */
+  function labelPattern(names) {
+    return (Array.isArray(names) ? names : [])
+      .filter(Boolean)
+      .map((name) => String(name))
+      .sort((a, b) => b.length - a.length)
+      .map((name) => escapeRegExp(name).replace(/\s+/g, '\\s*'))
+      .join('|');
+  }
+
+  function inlineLabelPattern() {
+    const all = INLINE_TITLE_LABELS
+      .concat(INLINE_RESTAURANT_LABELS, INLINE_PLACE_LABELS, INLINE_NOTE_LABELS, INLINE_TIME_LABELS)
+      .filter(Boolean);
+    return labelPattern(all);
+  }
+
+  /* 行內欄位解析：單行與多行共用，逐行切「標籤：值」，標籤前的內容視為標題。 */
+  function parseInlineFields(text) {
+    const normalized = normalizeOcrText(text);
+    const lines = normalized.lines;
+    if (!lines.length) return null;
+
+    const labelRe = new RegExp('(' + inlineLabelPattern() + ')\\s*(?:::|[:：｜|])\\s*', 'gi');
+    const fields = {};
+    const head = [];
+    let labelSeen = false;
+    lines.forEach((line) => {
+      const hits = [...line.matchAll(labelRe)];
+      if (!hits.length) {
+        if (!labelSeen) head.push(line);
+        return;
+      }
+      labelSeen = true;
+      if (!head.length && hits[0].index > 0) head.push(line.slice(0, hits[0].index).trim());
+      hits.forEach((hit, i) => {
+        const end = i + 1 < hits.length ? hits[i + 1].index : line.length;
+        const key = labelKey(hit[1]);
+        const value = trimLabelValue(line.slice(hit.index + hit[0].length, end));
+        if (value && !fields[key]) fields[key] = value;
+      });
+    });
+    if (!labelSeen) return null;
+
+    const pick = function () {
+      for (let i = 0; i < arguments.length; i += 1) {
+        const value = fields[labelKey(arguments[i])];
+        if (value) return value;
+      }
+      return '';
+    };
+    const headText = compactOcrText(head.join(' '));
+    let title = headText;
+    let detail = '';
+    const split = /^(.{2,20}?)為/.exec(headText);
+    if (headText.length > 20 && split && split[1].length <= 12) {
+      title = split[1];
+      detail = headText.slice(split[1].length);
+    }
+
+    const location = compactOcrText(pick.apply(null, LABELS.location));
+    const organizer = compactOcrText(pick.apply(null, LABELS.restaurant));
+    const description = [detail, organizer ? '主辦單位：' + organizer : ''].filter(Boolean).join('\n');
+    return { title, location, organizer, description };
+  }
+
+  /* 值裡若接了下一個標籤，只保留前段，避免「A館 備註:B館」整串被吃進地點。 */
+  function trimLabelValue(value) {
+    const src = String(value || '').trim();
+    if (!src) return '';
+    /* 只有「標籤 + 分隔符」才算下一個欄位；避免 HQ Room 3 的 Room 被當成標籤截斷。 */
+    const re = new RegExp('(?:^|\\s)(?:' + inlineLabelPattern() + ')\\s*(?:::|[:：｜|])', 'i');
+    const hit = re.exec(src);
+    if (!hit) return src;
+    if (hit.index === 0) return '';
+    const head = src.slice(0, hit.index).trim();
+    return head.replace(/[，,。;；\s]+$/, '');
+  }
+
   /* 依標籤切出欄位值；遇到下一個標籤就停止，避免單行 OCR 的後續欄位被吃進前一個值。 */
   function extractLabeledSegments(text, labels) {
     const src = String(text || '');
-    const names = (Array.isArray(labels) ? labels : [])
-      .filter(Boolean)
-      .sort((a, b) => String(b).length - String(a).length);
-    if (!names.length) return [];
-    const re = new RegExp('(' + names.map(escapeRegExp).join('|') + ')\\s*[:：]?\\s*', 'gi');
+    const pattern = labelPattern(labels);
+    if (!pattern) return [];
+    const re = new RegExp('(' + pattern + ')\\s*[:：]?\\s*', 'gi');
     const hits = [...src.matchAll(re)];
     return hits.map((hit, i) => {
       const end = i + 1 < hits.length ? hits[i + 1].index : src.length;
       return {
-        label: hit[1].replace(/\s/g, '').toLowerCase(),
+        label: labelKey(hit[1]),
         value: src.slice(hit.index + hit[0].length, end).trim()
       };
     });
@@ -133,32 +277,32 @@ window.CW.parser = (function () {
       .replace(/(^|[^\d])(\d{2})(\d{2})\s*[-–—~～至到－]\s*(\d{2})(\d{2})(?!\d)/g, '$1$2:$3-$4:$5');
   }
 
+  /* 時間欄位抽取器（唯一實作）：支援「09:00-18:00」「09:00 of same day」「9:30 AM」。 */
   function extractLabeledTimeRange(text) {
-    const fields = extractLabeledSegments(text, [
-      '開始時間', '开始时间', '結束時間', '结束时间', '時間', '时间',
-      'START', 'END', 'DOORS', 'DOOR', 'OPEN', '開場', '开场',
-      '開演', '开演', '開始', '开始', '終演', '結束', '结束'
-    ]);
+    const fields = extractLabeledSegments(text, TIME_LABELS);
     if (!fields.length) return null;
     let start = null;
     let end = null;
+    let explicitEnd = false;
     fields.forEach((field) => {
       const times = [];
       const re = /(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)/g;
       let hit;
-      while ((hit = re.exec(field.value))) {
-        const hour = Number(hit[1]);
-        const minute = Number(hit[2]);
-        if (hour <= 23 && minute <= 59) times.push(`${pad(hour)}:${pad(minute)}`);
+      const value = normalizeTimeCandidate(field.value);
+      while ((hit = re.exec(value))) {
+        const hm = to24Hour(null, hit[1], hit[2]);
+        if (hm) times.push(hm);
       }
       if (!times.length) return;
-      const isEnd = /end|結束|结束|終演/.test(field.label);
-      const isStart = /start|開始|开始|開演|开演|open|door|開場|开场/.test(field.label);
+      const isEnd = /end|結束|終演|閉館/.test(field.label);
+      const isStart = /start|開始|開演|open|door|開場|check-?in/.test(field.label);
       if (times.length >= 2) {
         if (start == null) start = times[0];
         if (end == null) end = times[1];
+        explicitEnd = true;
       } else if (isEnd) {
         if (end == null) end = times[0];
+        explicitEnd = true;
       } else if (isStart) {
         start = times[0];
       } else if (start == null) {
@@ -166,64 +310,121 @@ window.CW.parser = (function () {
       }
     });
     if (start == null && end == null) {
-      return { startTime: null, endTime: null, matched: false, allDay: false };
+      return { startTime: null, endTime: null, matched: false, allDay: false, labelSeen: true, explicitEnd: false };
     }
-    return { startTime: start, endTime: end, matched: true, allDay: false };
+    return { startTime: start, endTime: end, matched: true, allDay: false, labelSeen: true, explicitEnd };
+  }
+
+  /* 日期候選正規化：只在數字與日期分隔符之間壓縮空白，不碰一般文字。 */
+  function normalizeDateCandidate(value) {
+    return String(value || '')
+      .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/(\d)\s*([.\-/年·・])\s*/g, '$1$2')
+      .replace(/([年·・.\-/])\s+(?=\d)/g, '$1')
+      .replace(/[.．。·・]/g, '/')
+      .replace(/(\d)\s*\|\s*(?=\d)/g, '$1/')
+      .replace(/[－–—~～]/g, '-')
+      .replace(/(^|[\s年月的-])(\d)\s+(\d)\s+(\d)\s+(\d)(?=$|[\s年月日-])/g, '$1$2$3$4$5')
+      .replace(/(^|[\s年月的-])(\d)\s+(\d)(?=$|[\s年月日-])/g, '$1$2$3')
+      .replace(/(^|[\s年月的\-\/])(\d{1,2})\s+(\d{1,2})(?=$|[\s年月日-])/g, '$1$2/$3')
+      .replace(/\s*\/\s*/g, '/');
+  }
+
+  function dateTokenParts(token) {
+    token = String(token || '').replace(/\s+/g, '');
+    let m = /^(\d{4})年(\d{1,2})月(\d{1,2})日?$/.exec(token);
+    if (m) return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]), hasYear: true };
+    m = /^(\d{2,4})[-\/](\d{1,2})[-\/](\d{1,2})$/.exec(token);
+    if (m) return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]), hasYear: true };
+    m = /^(\d{8})$/.exec(token);
+    if (m) return { y: Number(token.slice(0, 4)), m: Number(token.slice(4, 6)), d: Number(token.slice(6, 8)), hasYear: true };
+    m = /^(\d{1,2})月(\d{1,2})日?$/.exec(token);
+    if (m) return { y: null, m: Number(m[1]), d: Number(m[2]), hasYear: false };
+    m = /^(\d{1,2})[-\/](\d{1,2})$/.exec(token);
+    if (m) return { y: null, m: Number(m[1]), d: Number(m[2]), hasYear: false };
+    return null;
+  }
+
+  /* 民國年依日期結構判斷：1～200 視為民國年，避免一般三位數字被誤判。 */
+  function dateYear(parts, base) {
+    if (!parts.hasYear) return base.getFullYear();
+    let y = parts.y;
+    if (y >= 1 && y <= 200) y += 1911;
+    else if (y < 100) y += 2000;
+    return y;
   }
 
   function hasTimeToken(value) {
-    return new RegExp(TIME_CORE, 'i').test(value) || /(?:上午|下午|晚上|早上|中午)?\s*\d{1,2}\s*[點点時时]/.test(value);
+    return new RegExp(TIME_CORE, 'i').test(value) || /(?:上午|下午|晚上|早上|中午)?\s*\d{1,2}\s*[點時]/.test(value);
   }
 
   function matchDateRange(text, baseDate) {
-    const src = String(text || '');
+    const raw = String(text || '');
     const base = baseDate instanceof Date && !isNaN(baseDate.getTime()) ? baseDate : null;
     if (!base) return { startDate: null, endDate: null, allDay: true, matched: false };
-    const masked = src.replace(/(^|[^\d月])(\d{1,3})\s*[號号]/g, '$1 ');
-    const allDay = !hasTimeToken(src);
-    const single = (y, m, d) => {
-      const dt = makeLocalDate(y, m, d);
-      return dt ? { startDate: ymd(dt), endDate: ymd(dt), allDay, matched: true } : null;
-    };
+    const masked = normalizeDateCandidate(raw);
+    const allDay = !hasTimeToken(raw);
+    const token = '(?:\\d{4}年\\d{1,2}月\\d{1,2}日?|\\d{2,4}[-\\/]\\d{1,2}[-\\/]\\d{1,2}|\\d{8}|\\d{1,2}月\\d{1,2}日?|\\d{1,2}[-\\/]\\d{1,2})';
 
-    const rangeRe = new RegExp(DATE_CORE + '\\s*(?:\\d{1,2}\\s*[:：]\\s*\\d{2}(?!\\d))?\\s*(?:至|到|~|～|–|—|-|－)\\s*' + DATE_CORE, 'i');
-    let m = rangeRe.exec(masked);
-    if (m) {
-      const start = makeLocalDate(Number(m[1]), Number(m[2]), Number(m[3]));
-      const end = makeLocalDate(Number(m[4]), Number(m[5]), Number(m[6]));
-      if (start && end && end >= start) {
-        return { startDate: ymd(start), endDate: ymd(end), allDay, matched: true };
+    const timedRange = new RegExp('(' + token + ')\\s+\\d{1,2}:\\d{2}\\s*(?:至|到|-|－|–|—)\\s*(' + token + ')\\s+\\d{1,2}:\\d{2}').exec(masked);
+    if (timedRange) {
+      const a = dateTokenParts(timedRange[1]);
+      const b = dateTokenParts(timedRange[2]);
+      if (a && b) {
+        const sy = dateYear(a, base);
+        const sd = makeLocalDate(sy, a.m, a.d);
+        let ey = b.hasYear ? dateYear(b, base) : sy;
+        let ed = makeLocalDate(ey, b.m, b.d);
+        if (sd && ed) {
+          if (!b.hasYear && ed < sd) {
+            ey += 1;
+            ed = makeLocalDate(ey, b.m, b.d);
+          }
+          if (ed && ed >= sd) {
+            return { startDate: ymd(sd), endDate: ymd(ed), allDay: false, matched: true };
+          }
+        }
       }
     }
 
-    m = new RegExp(DATE_CORE, 'i').exec(masked);
-    if (m) {
-      const hit = single(Number(m[1]), Number(m[2]), Number(m[3]));
-      if (hit) return hit;
+    const range = new RegExp('(' + token + ')\\s*(?:至|到|-|－|–|—)\\s*(' + token + ')').exec(masked);
+    if (range) {
+      const a = dateTokenParts(range[1]);
+      const b = dateTokenParts(range[2]);
+      if (a && b) {
+        const sy = dateYear(a, base);
+        const sd = makeLocalDate(sy, a.m, a.d);
+        let ey = b.hasYear ? dateYear(b, base) : sy;
+        let ed = makeLocalDate(ey, b.m, b.d);
+        if (sd && ed) {
+          if (!b.hasYear && ed < sd) {
+            ey += 1;
+            ed = makeLocalDate(ey, b.m, b.d);
+          }
+          if (ed && ed >= sd) {
+            return { startDate: ymd(sd), endDate: ymd(ed), allDay, matched: true };
+          }
+        }
+      }
     }
 
-    m = /(\d{1,2})\s*月\s*(\d{1,2})\s*[日號号]?/.exec(masked);
-    if (m) {
-      const hit = single(base.getFullYear(), Number(m[1]), Number(m[2]));
-      if (hit) return hit;
-    }
-
-    m = /(?:^|[^\d])(\d{1,2})\s*[\/\-.]\s*(\d{1,2})(?:[^\d]|$)/.exec(masked);
-    if (m) {
-      const hit = single(base.getFullYear(), Number(m[1]), Number(m[2]));
-      if (hit) return hit;
+    const single = new RegExp(token).exec(masked);
+    if (single) {
+      const a = dateTokenParts(single[0]);
+      const dt = a ? makeLocalDate(dateYear(a, base), a.m, a.d) : null;
+      if (dt) return { startDate: ymd(dt), endDate: ymd(dt), allDay, matched: true };
     }
 
     const relative = (days) => {
       const dt = addDays(base, days);
       return { startDate: ymd(dt), endDate: ymd(dt), allDay, matched: true };
     };
-    if (/大後天/.test(src)) return relative(3);
-    if (/後天/.test(src)) return relative(2);
-    if (/明天|明日/.test(src)) return relative(1);
-    if (/今天|今日/.test(src)) return relative(0);
+    if (/大後天/.test(raw)) return relative(3);
+    if (/後天/.test(raw)) return relative(2);
+    if (/明天|明日/.test(raw)) return relative(1);
+    if (/今天|今日/.test(raw)) return relative(0);
 
-    m = /(下下|下|本|這)?\s*(?:週|周|星期|禮拜)\s*([一二三四五六日天1-7])/.exec(src);
+    let m = /(下下|下|本|這)?\s*(?:週|周|星期|禮拜)\s*([一二三四五六日天1-7])/.exec(raw);
     if (m) {
       const map = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
       const target = map[m[2]] !== undefined ? map[m[2]] : (Number(m[2]) % 7);
@@ -239,24 +440,26 @@ window.CW.parser = (function () {
 
     m = /(?:^|[^\d])(\d{1,2})\s*日/.exec(masked);
     if (m) {
-      const hit = single(base.getFullYear(), base.getMonth() + 1, Number(m[1]));
-      if (hit) return hit;
+      const dt = makeLocalDate(base.getFullYear(), base.getMonth() + 1, Number(m[1]));
+      if (dt) return { startDate: ymd(dt), endDate: ymd(dt), allDay, matched: true };
     }
 
     return { startDate: null, endDate: null, allDay: true, matched: false };
   }
 
   function extractDateRange(text, baseDate) {
-    const src = String(text || '');
+    const src = normalizeOcrText(text).text;
     const base = baseDate instanceof Date && !isNaN(baseDate.getTime()) ? baseDate : null;
     if (!base) return { startDate: null, endDate: null, allDay: true, matched: false };
-    const labeled = extractLabeledSegments(src, ['日期', 'date']);
+    const labeled = extractLabeledSegments(src, DATE_LABELS);
     if (labeled.length) {
       for (const field of labeled) {
         const hit = matchDateRange(field.value, base);
         if (hit.matched) return hit;
       }
-      /* 有日期標籤但內容無效時，不再拿標題/地點裡的日期樣式回填。 */
+      /* 有日期標籤但內容無效時，回退整段再判斷，避免英文 FROM/UNTIL 標籤吃掉日期。 */
+      const fallback = matchDateRange(src, base);
+      if (fallback.matched) return fallback;
       return { startDate: null, endDate: null, allDay: true, matched: false };
     }
     return matchDateRange(src, base);
@@ -268,6 +471,79 @@ window.CW.parser = (function () {
     if (!range.matched || !range.startDate) return null;
     const parts = range.startDate.split('-').map(Number);
     return makeLocalDate(parts[0], parts[1], parts[2]);
+  }
+
+  function normalizeTimeCandidate(value) {
+    return String(value || '')
+      .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/(\d{1,2})\s*[:：]\s*[:：]\s*(\d{2})(?!\d)/g, '$1:$2')
+      .replace(/(\d{1,2})\s*[·・.]\s*(\d{2})(?!\d)/g, '$1:$2')
+      .replace(/(^|[^\d\/.\-])(\d{2})\s+(\d{2})(?!\d)/g, '$1$2:$3')
+      .replace(/(^|[^\d])(\d{2})(\d{2})\s*[-~～至到－–—]\s*(\d{2})(\d{2})(?!\d)/g, '$1$2:$3-$4:$5');
+  }
+
+  /* 支援 24 小時制與 AM/PM、A.M./P.M. 標記 */
+  function to24Hour(period, hour, minute) {
+    let h = Number(hour);
+    const mi = Number(minute);
+    if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+    const tag = String(period || '').toLowerCase().replace(/\./g, '').trim();
+    const isPm = period === '下午' || period === '晚上' || tag === 'pm';
+    const isAm = period === '上午' || period === '早上' || tag === 'am';
+    if (isPm && h < 12) h += 12;
+    if (period === '中午' && h >= 1 && h < 12) h += 12;
+    if (isAm && h === 12) h = 0;
+    return `${pad(h)}:${pad(mi)}`;
+  }
+
+  function extractTimeRange(text) {
+    const raw = normalizeOcrText(text).text;
+    if (/全天|整天|all\s*day/i.test(raw)) {
+      return { startTime: '00:00', endTime: '23:59', matched: true, allDay: true, explicitEnd: true };
+    }
+
+    const labeledRange = extractLabeledTimeRange(raw);
+    if (labeledRange && labeledRange.matched) return labeledRange;
+    /* 有時間標籤但內容無效時，不再從其他行抓時間回填。 */
+    if (labeledRange && labeledRange.labelSeen) {
+      return { startTime: null, endTime: null, matched: false, allDay: false, explicitEnd: false };
+    }
+
+    const src = normalizeTimeCandidate(raw);
+    /* 支援「12/28 23:00～12/29 01:00」：日期與時間交錯時，先取出兩個時間。 */
+    const timedRange = new RegExp('(?:\\d{2,4}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{1,2}|\\d{1,2}[\\/\\-.]\\d{1,2})\\s+(\\d{1,2}):(\\d{2})\\s*(?:-|~|～|至|到|－|–|—)\\s*(?:\\d{2,4}[\\/\\-.]\\d{1,2}[\\/\\-.]\\d{1,2}|\\d{1,2}[\\/\\-.]\\d{1,2})\\s+(\\d{1,2}):(\\d{2})').exec(src);
+    if (timedRange) {
+      const timedStart = to24Hour(null, timedRange[1], timedRange[2]);
+      const timedEnd = to24Hour(null, timedRange[3], timedRange[4]);
+      if (timedStart && timedEnd) {
+        return { startTime: timedStart, endTime: timedEnd, matched: true, allDay: false, explicitEnd: true };
+      }
+    }
+    const period = '(上午|下午|晚上|早上|中午|凌晨|a\\.?m\\.?|p\\.?m\\.?)?';
+    const hm = '(\\d{1,2})\\s*:\\s*(\\d{2})(?!\\d)';
+    let m = new RegExp(period + '\\s*' + hm + '\\s*(?:-|~|～|至|到|－|–|—|to)\\s*' + period + '\\s*' + hm, 'i').exec(src);
+    if (m) {
+      const start = to24Hour(m[1], m[2], m[3]);
+      const end = to24Hour(m[4], m[5], m[6]);
+      if (start && end) {
+        return { startTime: start, endTime: end, matched: true, allDay: false, explicitEnd: true };
+      }
+    }
+
+    /* 「9:30 AM」這類時間在前、標記在後的寫法 */
+    m = new RegExp(hm + '\\s*(a\\.?m\\.?|p\\.?m\\.?)', 'i').exec(src);
+    if (m) {
+      const start = to24Hour(m[3], m[1], m[2]);
+      if (start) return { startTime: start, endTime: null, matched: true, allDay: false, explicitEnd: false };
+    }
+
+    m = new RegExp(period + '\\s*' + hm, 'i').exec(src);
+    if (m) {
+      const start = to24Hour(m[1], m[2], m[3]);
+      if (start) return { startTime: start, endTime: null, matched: true, allDay: false, explicitEnd: false };
+    }
+
+    return { startTime: null, endTime: null, matched: false, allDay: false, explicitEnd: false };
   }
 
   function buildHm(period, hourRaw, minuteRaw) {
@@ -295,38 +571,6 @@ window.CW.parser = (function () {
     return pad(Math.floor(total / 60)) + ':' + pad(total % 60);
   }
 
-  function extractTimeRange(text) {
-    const src = normalizeTimeText(String(text || ''));
-    if (/全天|整天|all\s*day/i.test(src)) {
-      return { startTime: '00:00', endTime: '23:59', matched: true, allDay: true };
-    }
-
-    const labeled = [];
-    const labelRe = /(DOORS?|OPEN|START|END|開場|開演|終演|開始|开始|結束|结束)\s*[:：]?\s*(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)/gi;
-    let lm;
-    while ((lm = labelRe.exec(src))) {
-      const hour = Number(lm[2]);
-      const minute = Number(lm[3]);
-      if (hour <= 23 && minute <= 59) {
-        labeled.push({ label: lm[1].toUpperCase(), hour, minute });
-      }
-    }
-    const labeledRange = extractLabeledTimeRange(src);
-    if (labeledRange) return labeledRange;
-
-    let m = new RegExp(TIME_CORE + '\\s*(?:-|–|~|～|至|到|—|－)\\s*' + TIME_CORE, 'i').exec(src);
-    if (m) {
-      return { startTime: pad(Number(m[1])) + ':' + m[2], endTime: pad(Number(m[3])) + ':' + m[4], matched: true, allDay: false };
-    }
-
-    m = new RegExp(TIME_CORE, 'i').exec(src);
-    if (m) {
-      return { startTime: pad(Number(m[1])) + ':' + m[2], endTime: null, matched: true, allDay: false };
-    }
-
-    return { startTime: null, endTime: null, matched: false, allDay: false };
-  }
-
   function parseTime(text, allDayHint) {
     if (allDayHint) return { start: '00:00', end: '23:59', allDay: true };
     const range = extractTimeRange(text);
@@ -342,10 +586,10 @@ window.CW.parser = (function () {
   function looksLikeAddress(line) {
     const s = compactOcrText(line);
     if (!s || s.length < 4 || s.length > 80) return false;
-    if (/^(地點|地点|地址|位置|備註|备注|說明|说明|時間|时间|日期)\s*[:：]/i.test(s)) return false;
+    if (/^(地點|地址|位置|備註|說明|時間|日期)\s*[:：]/i.test(s)) return false;
     if (/^(https?:\/\/|www\.)/i.test(s)) return false;
-    if (/(?:市|縣|县|區|区|里|路|街|巷|弄|大道|道).{0,40}(?:號|号|樓|楼)/.test(s)) return true;
-    if (/^(?:臺|台|新|桃|中|南|高|基|竹|嘉|彰|雲|云|屏|宜|花|東|东|澎|金|連|连).{0,12}(?:市|縣|县)/.test(s)) return true;
+    if (/(?:市|縣|區|里|路|街|巷|弄|大道|道).{0,40}(?:號|樓)/.test(s)) return true;
+    if (/^(?:臺|台|新|桃|中|南|高|基|竹|嘉|彰|雲|屏|宜|花|東|澎|金|連).{0,12}(?:市|縣)/.test(s)) return true;
     return false;
   }
 
@@ -357,10 +601,16 @@ window.CW.parser = (function () {
     const add = (value, baseScore) => {
       const raw = String(value || '')
         .trim()
-        .replace(/^[\s\-–—·|,，:：]+|[\s\-–—·|,，:：]+$/g, '');
+        .replace(/^[\s\-–—·|,，:：\[\]\*]+|[\s\-–—·|,，:：\[\]\*]+$/g, '');
       if (!raw) return;
-      const compact = compactOcrText(raw);
+      /* 候選字串若自帶欄位標籤（例如「餐廳:貳樓」），先剝掉標籤再評分。 */
+      const withoutLabel = raw
+        .replace(new RegExp('^(?:' + inlineLabelPattern() + ')\\s*(?:::|[:：｜|])\\s*'), '')
+        .trim();
+      const compact = compactOcrText(withoutLabel);
       if (!compact) return;
+      if (/https?:\/\//i.test(compact) || /^www\./i.test(compact)) return;
+      if (compact.length > 40) return;
       const compactLower = compact.toLowerCase();
       if (LOCATION_NEGATIVE_HINTS.some((hint) => compactLower.includes(hint.toLowerCase()))) return;
       let score = baseScore;
@@ -371,14 +621,17 @@ window.CW.parser = (function () {
       if (new RegExp(DATE_CORE, 'i').test(compact) || new RegExp(TIME_CORE, 'i').test(compact)) score -= 4;
       if (score > 0) candidates.push({ value: compact, score });
     };
-    const labelRe = /^(?:演\s*出\s*地\s*點|活\s*動\s*地\s*點|會\s*議\s*地\s*點|地\s*點|地\s*址|場\s*館|場\s*地|location)\s*[:：]\s*(.+)$/i;
+    const labelRe = new RegExp('^(?:' + labelPattern(LOCATION_LABELS) + ')\\s*(?:::|[:：｜|])\\s*(.+)$', 'i');
 
     sourceLines.forEach((line) => {
       const compactLine = compactOcrText(line);
+      if (/主辦|協辦|贊助|特別感謝|票價|售票|購票|交通|接駁|座位/.test(compactLine)) return;
+      if (/^(?:check-?in|doors?|open|start|end)\b/i.test(compactLine)) return;
       const label = labelRe.exec(compactLine);
+      /* 含完整日期的整行不作為地點候選，避免把日期區間誤判成地點。 */
+      if (!label && /\d{1,4}\s*[\/\-.]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2}/.test(compactLine)) return;
       if (label) {
-        const value = label[1].split(/\s*(?:主\s*辦\s*單\s*位|時\s*間|日\s*期|地\s*點|地\s*址|location)\s*[:：]/i)[0];
-        value.split(/\s*[\/｜|]\s*|（|）|\(|\)/).forEach((part) => add(part, 4));
+        add(trimLabelValue(label[1]), 5);
         return;
       }
       if (/[\/｜|（）()]/.test(line)) {
@@ -387,8 +640,8 @@ window.CW.parser = (function () {
       const stripped = compactOcrText(line)
         .replace(new RegExp(DATE_CORE, 'gi'), ' ')
         .replace(new RegExp(TIME_CORE, 'gi'), ' ')
-        .replace(/(?:DOORS?|OPEN|START|END|開場|開演|終演|開始|开始|結束|结束)\s*[:：]?/gi, ' ')
-        .replace(/(?:時間|时间|地點|地点|地址|場館|場地|location)\s*[:：]\s*/gi, ' ')
+        .replace(/(?:DOORS?|OPEN|START|END|開場|開演|終演|開始|結束)\s*[:：]?/gi, ' ')
+        .replace(/(?:時間|地點|地址|場館|場地|location)\s*[:：]\s*/gi, ' ')
         .trim();
       stripped.split(/\s*[\/｜|]\s*|（|）|\(|\)/).forEach((part) => add(part, 0));
       line.split(/\s+/).forEach((token) => add(token, 0));
@@ -402,7 +655,7 @@ window.CW.parser = (function () {
 
   function parseLocation(text) {
     const normalized = normalizeOcrText(text);
-    return extractLocation(normalized.original.split(/\r?\n/), normalized.original).location || '';
+    return extractLocation(normalized.lines, normalized.text).location || '';
   }
 
   function cleanTitleResidue(value) {
@@ -414,85 +667,111 @@ window.CW.parser = (function () {
       .trim();
   }
 
+  /* 標題清洗：剝掉行內其他欄位標籤、日期、時間與「路…N號」地址片段。 */
+  function stripTitleNoise(value) {
+    const raw = String(value || '');
+    const cut = new RegExp('\\s+(?=(?:' + inlineLabelPattern() + ')\\s*(?:::|[:：｜|]))', 'i');
+    const first = raw.split(cut)[0];
+    return cleanTitleResidue(normalizeDateCandidate(first))
+      .replace(/\d{4}\s*[\/\-.]\s*\d{1,2}\s*[\/\-.]\s*\d{1,2}(?:\s*[-~～至到]\s*\d{4}\s*[\/\-.]\s*\d{1,2}\s*[\/\-.]\s*\d{1,2})?/g, ' ')
+      .replace(/\d{4}\s*[\/\-.]\s*\d{1,2}(?:\s*[\/\-.]?\s*\d{1,2})?/g, ' ')
+      .replace(/\d{1,2}\s*[:：]\s*\d{2}/g, ' ')
+      .replace(/\d{1,2}\s*[\/\-.]\s*\d{1,2}/g, ' ')
+      .replace(/[\u3400-\u9FFF\d]{2,}(?:路|街|大道)[\u3400-\u9FFF\d]{0,12}\d+\s*[號]/g, ' ')
+      .replace(/^[\s\-–—:：,，\/｜|~～·・]+|[\s\-–—:：,，\/｜|~～·・]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function extractTitleAndNotes(lines, extracted) {
     const sourceLines = (Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/))
       .map((s) => String(s || '').trim())
       .filter(Boolean);
     const location = extracted && extracted.location && extracted.location.location;
-    const organizerRe = /主\s*辦\s*單\s*位\s*[:：]\s*([^\n]+)/i;
-    const source = compactOcrText(sourceLines.join('\n'));
-    const organizerMatch = organizerRe.exec(source);
-    const organizerNote = organizerMatch ? '主辦單位：' + organizerMatch[1].trim() : '';
     const notes = [];
-    const cleaned = [];
+    const seen = new Set();
+    const pushNote = (value) => {
+      const text = String(value || '').trim();
+      if (!text || seen.has(text)) return;
+      seen.add(text);
+      notes.push(text);
+    };
 
-    for (const line of sourceLines) {
-      let s = compactOcrText(line);
-      s = s.replace(new RegExp(DATE_CORE, 'gi'), ' ');
-      s = s.replace(SHORT_DATE_RE, ' ');
-      s = s.replace(new RegExp(TIME_CORE, 'gi'), ' ');
-      s = s.replace(/(?:DOORS?|OPEN|START|END|開場|開演|終演|開始|开始|結束|结束)\s*[:：]?/gi, ' ');
-      s = s.replace(/(?:時間|时间|地點|地点|地址|場館|場地|location)\s*[:：]\s*/gi, ' ');
-      if (location) s = s.split(location).join(' ');
-      s = s.replace(/\s*[\/｜|~～·・]+\s*$/g, '').replace(/^\s*[\/｜|~～·・]+\s*/g, '');
-      s = s.replace(/^(?:標籤|标签|名稱|名称)\s*[:：]\s*/i, '');
-      const org = organizerRe.exec(s);
-      if (org) s = s.slice(0, org.index);
-      s = s.replace(/\s+/g, ' ').trim();
-      if (s) cleaned.push(s);
-    }
+    const titleLabelRe = new RegExp('^(?:' + labelPattern(LABELS.title) + ')\\s*(?:::|[:：｜|])\\s*(.+)$', 'i');
+    const noteLabelRe = new RegExp('^(?:' + labelPattern(LABELS.note) + ')\\s*(?:::|[:：｜|])', 'i');
+    const placeLabelRe = new RegExp('^(?:' + labelPattern(LABELS.location) + ')\\s*(?:::|[:：｜|])', 'i');
+    /* 其餘「欄位：值」型的中繼資料列（主辦、參加方式、公休、票價…）一律只進備註。 */
+    const metaLabelRe = new RegExp(
+      '^(?:' + labelPattern(LABELS.note.concat(LABELS.location, LABELS.restaurant, [
+        '地址', '電話', '傳真', '網址', '網站', '費用', '票價', '售票', '購票', '交通', '接駁',
+        '座位', '參加方式', '主辦單位', '協辦單位', '贊助單位', '特別感謝', '公休時間', '公休日'
+      ])) + ')\\s*(?:::|[:：｜|])',
+      'i'
+    );
+    const restaurantLabelRe = new RegExp('^(?:' + labelPattern(LABELS.restaurant) + ')\\s*(?:::|[:：｜|])\\s*(.+)$', 'i');
+    const anyLabelRe = new RegExp('(?:' + inlineLabelPattern() + ')\\s*(?:::|[:：｜|])', 'i');
 
     let title = '';
-    for (const line of cleaned) {
-      let candidate = line;
-      const noteIndex = NOTE_HINTS
-        .map((hint) => candidate.indexOf(hint))
-        .filter((i) => i >= 0)
-        .sort((a, b) => a - b)[0];
-      if (typeof noteIndex === 'number' && noteIndex > 0) {
-        notes.push(candidate.slice(noteIndex).trim());
-        candidate = candidate.slice(0, noteIndex).trim();
+    for (const line of sourceLines) {
+      const raw = compactOcrText(line);
+      if (!raw) continue;
+
+      const labeled = titleLabelRe.exec(raw);
+      if (labeled && !title) {
+        title = stripTitleNoise(labeled[1].replace(/\*\*/g, '').trim());
+        continue;
       }
-      candidate = cleanTitleResidue(candidate);
-      if (!candidate) continue;
-      const negativeIndex = LOCATION_NEGATIVE_HINTS
-        .map((hint) => candidate.indexOf(hint))
-        .filter((i) => i > 0)
-        .sort((a, b) => a - b)[0];
-      if (typeof negativeIndex === 'number') {
-        notes.push(candidate.slice(negativeIndex).trim());
-        candidate = candidate.slice(0, negativeIndex).trim();
+
+      /* 店名常被 OCR 寫成「餐廳:: 店名」；這種整行標籤直接當標題，值也留進備註。 */
+      const restaurant = restaurantLabelRe.exec(raw);
+      if (restaurant && !title) {
+        title = stripTitleNoise(restaurant[1].replace(/\*\*/g, '').trim());
+        pushNote(raw);
+        continue;
       }
-      if (!candidate) continue;
-      const demand = /^(.{2,20}?)為(.+)$/.exec(candidate);
-      if (candidate.length > 20 && demand && demand[1].length <= 12) {
-        title = demand[1];
-        notes.push(demand[2]);
-        break;
+
+      const link = /\[([^\]]+)\]\([^)]*\)/.exec(raw);
+      if (link && !title) {
+        title = cleanTitleResidue(link[1].replace(/\*\*/g, '').trim());
+        continue;
       }
-      const clause = candidate.split(/[。！？!?；;]/)[0].trim();
-      title = clause || candidate;
-      if (clause && clause.length < candidate.length) notes.push(candidate.slice(clause.length).trim());
-      break;
+
+      const heading = /^#{1,6}\s+(.+)$/.exec(raw);
+      if (heading && !title) {
+        title = cleanTitleResidue(heading[1].replace(/\*\*/g, '').trim());
+        continue;
+      }
+
+      /* 備註與地點類標籤整行進備註，絕不拿來當標題。 */
+      if (metaLabelRe.test(raw)) {
+        pushNote(raw);
+        continue;
+      }
+
+      const labelAt = anyLabelRe.exec(raw);
+      let consumed = false;
+      if (!title) {
+        const head = labelAt ? raw.slice(0, labelAt.index).trim() : raw;
+        const candidate = stripTitleNoise(head);
+        if (candidate && candidate.length >= 2) {
+          title = candidate;
+          consumed = true;
+        }
+      }
+      if (consumed) {
+        if (labelAt) {
+          const rest = raw.slice(labelAt.index).trim();
+          if (rest) pushNote(rest);
+        } else {
+          pushNote(raw);
+        }
+      } else {
+        pushNote(raw);
+      }
     }
 
-    if (!title && cleaned.length) {
-      let fallback = cleaned[0];
-      const fallbackNoteIndex = NOTE_HINTS
-        .map((hint) => fallback.indexOf(hint))
-        .filter((i) => i > 0)
-        .sort((a, b) => a - b)[0];
-      if (typeof fallbackNoteIndex === 'number') fallback = fallback.slice(0, fallbackNoteIndex);
-      title = cleanTitleResidue(fallback);
-    }
-    if (organizerNote) notes.push(organizerNote);
-    let description = notes.filter(Boolean).join('\n');
-    if (title.length > 60) {
-      const overflow = title.slice(60).trim();
-      title = title.slice(0, 60).trim();
-      if (overflow) description = [overflow, description].filter(Boolean).join('\n');
-    }
-    return { title, description };
+    if (title && location && title === location) title = '';
+    return { title, description: notes.join('\n') };
   }
 
   function parseTitle(text) {
@@ -500,10 +779,10 @@ window.CW.parser = (function () {
     const extracted = {
       dateRange: extractDateRange(normalized.text, new Date(0)),
       timeRange: extractTimeRange(normalized.text),
-      location: extractLocation(normalized.original.split(/\r?\n/), normalized.original),
+      location: extractLocation(normalized.lines, normalized.text),
       spans: []
     };
-    return extractTitleAndNotes(normalized.original.split(/\r?\n/), extracted).title;
+    return extractTitleAndNotes(normalized.lines, extracted).title;
   }
 
   function ymd(d) {
@@ -527,15 +806,17 @@ window.CW.parser = (function () {
     if (!dateRange.matched) warnings.push('沒辨識到日期，請手動選擇日期');
     if (!timeRange.matched && !allDay) warnings.push('沒辨識到時間，請手動選擇時間');
 
-    const locationInfo = extractLocation(normalized.original.split(/\r?\n/), normalized.original);
+    const locationInfo = extractLocation(normalized.lines, normalized.text);
     const inline = parseInlineFields(normalized.text);
     if (inline && inline.location) locationInfo.location = inline.location;
     const extracted = { dateRange, timeRange, location: locationInfo, spans: [] };
-    const titleNotes = extractTitleAndNotes(normalized.original.split(/\r?\n/), extracted);
+    const titleNotes = extractTitleAndNotes(normalized.lines, extracted);
 
     const startDate = dateRange.matched ? dateRange.startDate : null;
     const startTime = timeRange.matched ? (allDay ? '00:00' : (timeRange.startTime || null)) : null;
-    const endTime = timeRange.matched ? (allDay ? '23:59' : (timeRange.endTime || null)) : null;
+    let endTime = timeRange.matched ? (allDay ? '23:59' : (timeRange.endTime || null)) : null;
+    /* 只有單一時間時，預設結束時間為開始時間加 60 分鐘。 */
+    if (!allDay && startTime && !endTime) endTime = addMinutes(startTime, 60);
     return {
       title: titleNotes.title || (inline && inline.title) || '新行程',
       date: startDate,
@@ -546,15 +827,13 @@ window.CW.parser = (function () {
       allDay,
       dateMatched: !!startDate,
       startTimeMatched: !!(timeRange.matched && (timeRange.startTime || allDay)),
-      endTimeMatched: !!(timeRange.matched && (timeRange.endTime || allDay)),
+      endTimeMatched: !!(timeRange.matched && !allDay && timeRange.explicitEnd),
       location: locationInfo.location || '',
       description: titleNotes.description || (inline && inline.description) || '',
       warnings
     };
   }
 
-  /* 產生 RRULE；freq:
-     none|daily|weekly|weekdays|monthly|monthlyNth|monthlyLast|yearly|custom */
   /* 解析 RRULE，讓 Google recurrence 與 Local ICS 共用同一套編輯狀態 */
   function parseRRule(input) {
     const raw = Array.isArray(input) ? input.join('\n') : String(input || '');
@@ -627,6 +906,8 @@ window.CW.parser = (function () {
     };
   }
 
+  /* 產生 RRULE；freq:
+     none|daily|weekly|weekdays|monthly|monthlyNth|monthlyLast|yearly|custom */
   function buildRRule(opts) {
     if (!opts || !opts.freq || opts.freq === 'none') return null;
 
@@ -657,7 +938,8 @@ window.CW.parser = (function () {
         parts.push(`BYDAY=${byDay.join(',')}`);
       } else if (unit === 'MONTHLY') {
         if (byDay.length === 1 && opts.byDayNth) {
-          parts.push(`BYDAY=${Number(opts.nth) || 1}${opts.weekday || byDay[0]}`);
+          const nth = opts.monthlyRule === 'lastWeekday' ? -1 : (Number(opts.nth) || 1);
+          parts.push(`BYDAY=${nth}${opts.weekday || byDay[0]}`);
         } else if (byDay.length) {
           parts.push(`BYDAY=${byDay.join(',')}`);
         } else if (opts.byMonthDay) {

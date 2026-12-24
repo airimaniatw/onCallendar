@@ -14,6 +14,7 @@ window.CW.pickers = (function () {
 
   function closeAll() {
     if (!active) return;
+    const onClose = active.onClose;
     try { active.el.remove(); } catch { /* ignore */ }
     document.removeEventListener('mousedown', active.outside, true);
     document.removeEventListener('keydown', active.onKey, true);
@@ -21,6 +22,9 @@ window.CW.pickers = (function () {
     active = null;
     /* 次級選單全部關閉後，才把視窗透明度還原成使用者設定值 */
     try { window.api.win.modal(false); } catch { /* ignore */ }
+    if (typeof onClose === 'function') {
+      try { onClose(); } catch { /* ignore */ }
+    }
   }
 
   function el(tag, cls, text) {
@@ -128,7 +132,7 @@ window.CW.pickers = (function () {
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onResize);
 
-    active = { el: pop, anchor: anchorEl, outside, onKey, onResize };
+    active = { el: pop, anchor: anchorEl, outside, onKey, onResize, onClose: opts.onClose };
 
     /* 開啟任一層次級選單時，視窗一律不透明（即使游標不在視窗上） */
     try { window.api.win.modal(true); } catch { /* ignore */ }
@@ -961,10 +965,15 @@ window.CW.pickers = (function () {
     return `#${[c(r), c(g), c(b)].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
   }
 
-  function colorPicker(anchorEl, value, onChange) {
+  function colorPicker(anchorEl, value, onChange, opts = {}) {
     if (active && active.anchor === anchorEl) { closeAll(); return; }
 
-    const pop = createPopover(anchorEl, { width: 252, footer: true, title: T.chooseColor || '選擇顏色' });
+    const pop = createPopover(anchorEl, {
+      width: 252,
+      footer: true,
+      title: T.chooseColor || '選擇顏色',
+      onClose: opts.onClose
+    });
 
     let hex = normalizeHex(value) || '#2b2b2b';
     const preview = el('div', 'color-preview');

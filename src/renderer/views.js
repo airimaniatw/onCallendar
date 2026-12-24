@@ -408,7 +408,9 @@ window.CW.views = (function () {
 
   function onMoreOutside(e) {
     if (dragCopySourceEl) return;
-    if (morePop && !morePop.contains(e.target)) closeMorePopover();
+    if (!morePop) return;
+    if (e.target && e.target.closest && e.target.closest('.popover, .sub-pop, .modal-mask, .confirm-mask, .ev-tip')) return;
+    if (!morePop.contains(e.target)) closeMorePopover();
   }
 
   function onMoreKey(e) {

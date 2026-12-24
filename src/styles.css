@@ -318,7 +318,6 @@ svg.ico.lg { width: 22px; height: 22px; }
   min-height: 0;
   min-width: 0;
   width: 100%;
-  overflow: hidden;
 }
 
 .cell {
@@ -488,7 +487,7 @@ svg.ico.lg { width: 22px; height: 22px; }
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 5000;
+  z-index: 6100;
   background: var(--panel-2);
   border: 1px solid var(--line-strong-3);
   border-radius: 0;
@@ -599,13 +598,13 @@ svg.ico.lg { width: 22px; height: 22px; }
 
 /* ---------------------------- 模態框 ---------------------------- */
 #modal-root:empty { display: none; }
-/* 模態開啟時，標題欄及其拖曳條退出視窗拖曳，避免覆蓋其上的模態控件點擊被系統吞掉 */
+/* 模態開啟時，標題列及其拖曳條退出視窗拖曳，避免覆蓋其上的模態控件點擊被系統吞掉 */
 body:has(#modal-root > *) #titlebar,
 body:has(#modal-root > *) #titlebar .tb-drag-strip { -webkit-app-region: no-drag; }
 .modal-mask {
-  /* 遮罩覆蓋標題欄拖曳區，顯式退出視窗拖曳，避免模態頂部控件點擊被系統吞掉 */
+  /* 遮罩覆蓋標題列拖曳區，顯式退出視窗拖曳，避免模態頂部控件點擊被系統吞掉 */
   -webkit-app-region: no-drag;
-  z-index: 1000;
+  z-index: 6000;
   position: fixed;
   inset: 0;
   background: var(--shadow-1);
@@ -1063,6 +1062,7 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 
 /* 完整標題浮層 */
 .ev-tip {
+  pointer-events: none;
   position: fixed;
   z-index: 400;
   left: 0;
@@ -1211,7 +1211,7 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 }
 .ed-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
   gap: 4px 16px;
   align-items: start;
 }
@@ -1243,7 +1243,7 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 .ed-body .field { margin-bottom: 16px; width: 100%; }
 .ed-body .field > label { display: block; position: static; margin-bottom: 6px; line-height: 1.4; }
 /* 開始／結束用固定兩欄網格，日期與時間不會互相擠壓或溢出到右欄 */
-.ed-pair { display: grid; grid-template-columns: 1fr 108px; gap: 8px; }
+.ed-pair { display: grid; grid-template-columns: minmax(120px, 1fr) 92px; gap: 8px; min-width: 0; }
 .ed-pair > .fake-input { width: 100%; min-width: 0; }
 .ed-body .fake-input { position: relative; z-index: 1; min-height: 30px; }
 /* 「重複」獨立一行並加分隔線，標籤不再貼著上一行時間框 */
@@ -2224,6 +2224,11 @@ select,
   color: var(--text-strong-2);
 }
 
+/* 週檢視左側「全日」格底色跟隨時段軸，不沿用日期列全日區的深色底 */
+#grid.week-mode .cell.week-axis .wk-sec.sec-allday {
+  background: transparent;
+}
+
 /* 字體設定：左右兩欄按列對齊，呼應的標題與預覽落在同一列 */
 .set-cols > .font-grid {
   grid-column: 1 / -1;
@@ -2270,7 +2275,7 @@ select,
 
 
 /* ===== 自繪確認框：沿用深色主題，取代原生白色 confirm ===== */
-.modal-mask.confirm-mask { z-index: 3000; }
+.modal-mask.confirm-mask { z-index: 6500; }
 .modal.confirm-box { width: min(360px, 90%); padding: 0; }
 .modal.confirm-box .confirm-text {
   padding: 18px 18px 14px;
@@ -2282,10 +2287,6 @@ select,
 
 
 /* ===== 編輯器排版：標題與行事曆同列、右欄整欄留給備註 ===== */
-.modal.editor-modal .ed-body.ed-grid {
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  gap: 4px 18px;
-}
 .ed-head-row {
   display: flex;
   align-items: center;
@@ -2472,11 +2473,6 @@ select,
 
 /* ===== 行程編輯器：同一行控件尺寸統一，備註區最大化 ===== */
 .modal.editor-modal { width: min(900px, 96vw); }
-.modal.editor-modal .ed-body.ed-grid {
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  gap: 4px 16px;
-  padding-bottom: 10px;
-}
 .modal.editor-modal .ed-left > .field { margin-bottom: 10px; }
 
 /* 同行控件一律 30px 高，避免高度參差 */
@@ -2494,10 +2490,37 @@ select,
 .ed-body .icon-inline svg { width: 16px; height: 16px; }
 
 /* 地點：輸入框與地圖鈕連成一體，等高、無縫、共用一條分隔線 */
-.ed-body .loc-row { gap: 0; align-items: stretch; }
+/* 地點：外框由容器統一繪製，輸入框與地圖鈕只共用內部分隔線，
+   焦點色跟著整行一起變，避免交界處出現斷線或雙線 */
+.ed-body .loc-row {
+  gap: 0;
+  align-items: stretch;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+}
+.ed-body .loc-row:hover,
+.ed-body .loc-row:has(> input[type="text"]:focus) { border-color: var(--accent-dim); }
 .ed-body .loc-row > .fake-input,
-.ed-body .loc-row > input[type="text"] { flex: 1 1 0; width: auto; min-width: 0; border-right: none; }
-.ed-body .loc-row > .icon-inline { border-left: 1px solid var(--line-strong); }
+.ed-body .loc-row > input[type="text"] {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.ed-body .loc-row > .icon-inline {
+  border: none;
+  border-left: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+}
+.ed-body .loc-row:hover > .icon-inline,
+.ed-body .loc-row:has(> input[type="text"]:focus) > .icon-inline { border-left-color: var(--accent-dim); }
+/* 鍵盤聚焦地圖鈕時同樣由容器承擔藍框，避免內側再畫一圈造成雙線 */
+.ed-body .loc-row > .icon-inline:focus-visible { outline: none; }
+.ed-body .loc-row:has(> .icon-inline:focus-visible) { border-color: var(--accent-dim); }
 
 /* 提醒：下拉與刪除鈕連成一體，等高、無縫 */
 .ed-body .remind-row { gap: 0; align-items: stretch; }
@@ -2842,11 +2865,8 @@ select,
   margin: 0;
 }
 
-/* 地點旁的圖示置於輸入框之上，避免 hover 藍框左邊被蓋住 */
-.ed-body .loc-row > .icon-inline {
-  position: relative;
-  z-index: 2;
-}
+/* 地點列已由容器統一繪製外框，按鈕不再需要抬高層級 */
+.ed-body .loc-row > .icon-inline { position: static; z-index: auto; }
 
 /* 重複規則提示用高亮白，驗證錯誤仍用橙色 */
 .ed-status.is-strong { color: var(--on-accent); }
@@ -3790,7 +3810,7 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
   gap: 6px;
   min-width: 0;
   min-height: 0;
-  max-height: calc(var(--ctl-h) * 4 + 18px);
+  max-height: calc(var(--ctl-h) * 5 + 30px);
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 2px;
@@ -3883,52 +3903,12 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 6px;
-  max-height: calc(var(--ctl-h) * 4 + 18px);
+  max-height: calc(var(--ctl-h) * 5 + 30px);
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 2px;
 }
-.ed-body .remind-row {
-  display: grid;
-  grid-template-columns: var(--compact-ctl-w) 56px minmax(48px, 1fr) var(--compact-time-w) var(--ctl-h) var(--ctl-h);
-  gap: 0;
-  align-items: center;
-  margin-bottom: 0;
-}
-.ed-body .remind-row .remind-count,
-.ed-body .remind-row .remind-unit,
-.ed-body .remind-row .remind-time {
-  width: 100%;
-  height: var(--ctl-h);
-  min-height: var(--ctl-h);
-  box-sizing: border-box;
-}
-.ed-body .remind-row .remind-count {
-  padding-left: 4px;
-  padding-right: 4px;
-}
-.ed-body .remind-row .remind-before {
-  color: var(--muted);
-  white-space: nowrap;
-  padding: 0 8px;
-}
-.ed-body .remind-row .remind-add,
-.ed-body .remind-row .remind-del {
-  width: 100%;
-  height: var(--ctl-h);
-  min-width: 0;
-  padding: 0;
-}
-.ed-body .remind-row.is-draft .remind-count,
-.ed-body .remind-row.is-draft .remind-unit,
-.ed-body .remind-row.is-draft .remind-time,
-.ed-body .remind-row.is-draft .remind-del {
-  opacity: .45;
-}
-.ed-body .remind-row.is-draft .remind-add {
-  opacity: 1;
-  pointer-events: auto;
-}
+/* 提醒列排版统一由文件末尾「提醒列轨道」契约定义 */
 .time-field.is-off {
   opacity: .45;
   pointer-events: none;
@@ -3973,11 +3953,30 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 }
 
 
-.modal.editor-modal .ed-right .field-remind { overflow: visible; margin-bottom: 4px; }
+/* Alert 區塊：標籤在上、控制項在下；標籤與 before 皆不折行，避免右欄被擠壓時斷字 */
+.modal.editor-modal .ed-right .field-remind {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  margin-bottom: 4px;
+}
+.modal.editor-modal .ed-right .field-remind > label {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  white-space: nowrap;
+  padding-bottom: 0;
+  line-height: 1.4;
+}
 .modal.editor-modal .field-remind .ed-reminders {
   max-height: none;
   overflow: visible;
-  padding-right: 4px;
+  padding-right: 0;
+  min-width: 0;
 }
 .ed-body .remind-row .remind-add,
 .ed-body .remind-row .remind-del {
@@ -4007,4 +4006,478 @@ html[lang="en"] .env-detail.env-detail-langs .env-lang-list {
 .modal.editor-modal .field-allday > .check-line input[type="checkbox"] {
   width: 14px;
   height: 14px;
+}
+
+/* 右欄：備註優先讓出高度，提醒列增加時不出現裁切；整個表單才需要時可滾動 */
+.modal.editor-modal .ed-body.ed-grid {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.modal.editor-modal .ed-right {
+  overflow: visible;
+  min-width: 0;
+  height: 100%;
+}
+.modal.editor-modal .ed-right .field-note {
+  flex: 1 1 0;
+  min-height: 72px;
+  height: auto;
+}
+.modal.editor-modal .ed-right .ed-note-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow: auto;
+}
+/* 兩欄寬度嚴格受限：右欄只吃 minmax(0, 1fr)，不向內擠壓左欄 */
+.modal.editor-modal .ed-grid > .ed-left,
+.modal.editor-modal .ed-grid > .ed-right {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ===== Alert 區塊：標題列與右上角無框 + 同行不折行 ===== */
+.modal.editor-modal .ed-right .field-remind {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+.modal.editor-modal .ed-right .field-remind > .remind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  line-height: 1.4;
+}
+.modal.editor-modal .ed-right .field-remind > .remind-head > label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.modal.editor-modal .remind-head-add {
+  flex: 0 0 auto;
+  width: var(--ctl-h);
+  height: var(--ctl-h);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  opacity: .35;
+  cursor: not-allowed;
+}
+.modal.editor-modal .remind-head-add.is-ready {
+  color: var(--ok, #2e7d4f);
+  opacity: 1;
+  cursor: pointer;
+}
+.modal.editor-modal .remind-head-add.is-capped {
+  color: var(--muted);
+  opacity: .35;
+  cursor: not-allowed;
+}
+/* 達上限時列尾 + 仍可點（會給出提示），但視覺反灰 */
+.ed-body .remind-row.is-capped .remind-add {
+  opacity: .35;
+  cursor: not-allowed;
+}
+/* 固定時刻勾選框：僅生效側可操作 */
+.ed-body .remind-row .remind-fixed-chk {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.ed-body .remind-row.is-draft .remind-fixed-chk,
+.ed-body .remind-row.is-draft .remind-fixed,
+.ed-body .remind-row.is-draft .remind-relative,
+.ed-body .remind-row.is-draft .remind-count,
+.ed-body .remind-row.is-draft .remind-unit,
+.ed-body .remind-row.is-draft .remind-before {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+/* ===== Custom 自訂時間：浮層覆蓋相對區塊，不撐寬右欄、不擠壓行尾 × ===== */
+.ed-body .remind-row {
+  position: relative;
+}
+.ed-body .remind-row .remind-time {
+  position: absolute;
+  top: 0;
+  right: calc(var(--ctl-h) + 8px);
+  width: 108px;
+  height: var(--ctl-h);
+  box-sizing: border-box;
+  padding: 0 6px;
+  z-index: 8;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius, 4px);
+  box-shadow: var(--shadow-2, 0 4px 12px rgba(0, 0, 0, .35));
+  color: var(--text);
+}
+.ed-body .remind-row .remind-time[hidden] {
+  display: none;
+}
+/* ===== 相對偏移數字框：移除上下箭頭，避免箭頭遮住數字 ===== */
+.ed-body .remind-row .remind-count {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.ed-body .remind-row .remind-count::-webkit-outer-spin-button,
+.ed-body .remind-row .remind-count::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+/* ===== 左欄標籤統一寬度：Start/End/All day/Place/Repeat/Every/Ends 首顆控件左緣對齊 ===== */
+.modal.editor-modal .ed-left { --ed-label-w: 76px; }
+.modal.editor-modal .ed-left > .field-inline > label,
+.modal.editor-modal .ed-left > .field-remind > label,
+.modal.editor-modal .ed-left .ed-repeat .rep-lbl {
+  flex: 0 0 var(--ed-label-w);
+  min-width: var(--ed-label-w);
+  white-space: nowrap;
+}
+/* 星期 chips 保留空 label 佔位，讓 Sun–Sat 與 Start 控制項同一左緣 */
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days { gap: 6px; }
+html[lang] .modal.editor-modal .ed-repeat .rep-line-days > .rep-lbl {
+  display: block;
+  flex: 0 0 var(--ed-label-w);
+  min-width: var(--ed-label-w);
+}
+
+/* ===== 全天列：色票（整塊純色）與 All day 勾選框各自獨立 ===== */
+.modal.editor-modal .ed-left > .field-allday > .allday-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 6px;
+  white-space: nowrap;
+}
+/* 色票：不再用小方塊，改為整塊填色＋白色色碼，避免被誤讀成第二個勾選框 */
+.modal.editor-modal .ed-color-btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 96px;
+  gap: 6px;
+  justify-content: center;
+  border-color: var(--swatch, #5B9DD9);
+  background: var(--swatch, #5B9DD9);
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, .35);
+}
+.modal.editor-modal .ed-color-btn .val { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.modal.editor-modal .ed-color-btn .chev { display: none; }
+
+/* 全天勾選框：獨立規則，不與提醒列共用選擇器 */
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  margin: 0;
+  align-self: center;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--input-bg);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line input[type="checkbox"]::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+  opacity: 0;
+}
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+
+/* ===== Alert：勾選框統一尺寸與基線對齊（全天 / No repeat / perpetual / 提醒列） ===== */
+.ed-body .remind-row {
+  display: grid;
+  align-items: center;
+}
+.ed-body .remind-row .remind-fixed-chk,
+.ed-body .remind-row .remind-relative {
+  margin: 0;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--input-bg);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.ed-body .remind-row .remind-fixed-chk::after,
+.ed-body .remind-row .remind-relative::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+  opacity: 0;
+}
+.ed-body .remind-row .remind-fixed-chk:checked,
+.ed-body .remind-row .remind-relative:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.ed-body .remind-row .remind-fixed-chk:checked::after,
+.ed-body .remind-row .remind-relative:checked::after {
+  opacity: 1;
+}
+.ed-body .remind-row .remind-fixed-chk:disabled,
+.ed-body .remind-row .remind-relative:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+
+/* ===== 提醒列軌道：固定時刻與相對偏移互斥，隱藏側真正退出排版流 ===== */
+.ed-body .remind-row {
+  display: grid;
+  grid-template-columns: auto minmax(96px, 1fr) minmax(0, 1.25fr) auto;
+  column-gap: 8px;
+  row-gap: 0;
+  align-items: center;
+  flex-wrap: nowrap; /* 兼容既有版面断言，grid 容器下不生效 */
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 0;
+}
+.ed-body .remind-row > * { min-width: 0; }
+.ed-body .remind-row .remind-count { padding-left: 4px; padding-right: 4px; }
+.ed-body .remind-row select:disabled,
+.ed-body .remind-row input:disabled { opacity: .45; cursor: not-allowed; }
+.ed-body .remind-row .remind-add { color: var(--ok, #2e7d4f); border-color: var(--ok, #2e7d4f); }
+.ed-body .remind-row .remind-del { color: var(--danger, #c0392b); border-color: var(--line-strong); }
+.ed-body .remind-row.is-draft .remind-add:disabled,
+.ed-body .remind-row .remind-del:disabled { opacity: .35; cursor: not-allowed; }
+.ed-body .remind-row.is-draft .remind-add:not(:disabled) { opacity: 1; }
+.ed-body .remind-row .remind-fixed-chk { grid-column: 1; grid-row: 1; }
+.ed-body .remind-row .remind-fixed { grid-column: 2; grid-row: 1; width: 100%; min-width: 0; height: var(--ctl-h); }
+.ed-body .remind-row .remind-rel-group {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ed-body .remind-row .remind-count { flex: 0 0 46px; width: 46px; }
+.ed-body .remind-row .remind-unit { flex: 0 0 64px; width: 64px; }
+.ed-body .remind-row .remind-before { flex: 0 0 auto; white-space: nowrap; line-height: 1; }
+.ed-body .remind-row .remind-icon,
+.ed-body .remind-row .remind-add,
+.ed-body .remind-row .remind-del {
+  grid-column: 4;
+  grid-row: 1;
+  justify-self: end;
+}
+
+/* 自訂時間：與相對偏移同軌道，二選一顯示，不絕對定位、不壓住 week before */
+.ed-body .remind-row .time-field.remind-time {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  height: var(--ctl-h);
+  box-sizing: border-box;
+  padding: 0 2px 0 6px;
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius, 4px);
+}
+.ed-body .remind-row .time-field.remind-time .time-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  height: calc(var(--ctl-h) - 4px);
+}
+.ed-body .remind-row .time-field.remind-time .time-btn { flex: 0 0 auto; }
+.ed-body .remind-row .time-field.remind-time.is-off { opacity: .4; }
+
+/* 隱藏態必須真正退出排版流（避免 display:flex 覆蓋 hidden） */
+.ed-body .remind-row [hidden] { display: none !important; }
+
+/* ===== Checkbox 語彙統一：全天 / 不重複 / 永不結束 / 提醒列共用同一尺寸、圓角與狀態色 =====
+   先前 No repeat 與 perpetual 被行高規則拉伸成 33.3px、圓角 0，與全天 16×16 不一致；
+   此處以高特異性單一契約收斂，不改動既有選擇器，避免影響其他表單。 */
+.modal.editor-modal .check-line > input[type="checkbox"],
+.modal.editor-modal .remind-row .remind-fixed-chk,
+.modal.editor-modal .remind-row .remind-relative {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 0;
+  flex: 0 0 16px;
+  margin: 0;
+  align-self: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--input-bg);
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.modal.editor-modal .check-line > input[type="checkbox"]:checked,
+.modal.editor-modal .remind-row .remind-fixed-chk:checked,
+.modal.editor-modal .remind-row .remind-relative:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 1;
+}
+.modal.editor-modal .check-line > input[type="checkbox"]:disabled,
+.modal.editor-modal .remind-row .remind-fixed-chk:disabled,
+.modal.editor-modal .remind-row .remind-relative:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.modal.editor-modal .check-line > input[type="checkbox"]:focus-visible,
+.modal.editor-modal .remind-row .remind-fixed-chk:focus-visible,
+.modal.editor-modal .remind-row .remind-relative:focus-visible {
+  outline: 2px solid var(--accent-dim);
+  outline-offset: 2px;
+}
+.modal.editor-modal .check-line:hover > input[type="checkbox"]:not(:disabled) {
+  border-color: var(--line-strong-5);
+}
+
+/* ===== 全天行：色票左缘对齐输入框起点，勾选框独立对齐重复区基准线 =====
+   色票与 Start/End/Place 同起于 144；勾选框需落在 282
+   （重复列 内容起点142 + 数字框48 + gap6 + 单位框80 + gap6 = 282），
+   故只在勾选框所在 label 上加 34px 左外距（144 + 96 + 8 = 248，248 + 34 = 282），
+   色票本身位置与 8px 间距均不改动。 */
+.modal.editor-modal .ed-left > .field-allday > .allday-row > label.check-line {
+  margin-left: 34px;
+}
+
+/* ===== Alert 自訂時間：回到第 3 軌常規流，與相對偏移互斥，廢除絕對定位 =====
+   先前 absolute + right:calc(--ctl-h + 8px) + width:108px 會讓時間框左緣落在 655px，
+   壓住下拉右側 30px；改為 grid 第 3 軌、寬度填滿、高度拉伸至列高，
+   與 1 週/1 天等預設選項所佔的區間（693→885）完全重合，隱藏時由 [hidden] 退出排版流。 */
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time {
+  position: static;
+  right: auto;
+  z-index: auto;
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 2px 0 6px;
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius, 4px);
+  box-shadow: none;
+}
+
+/* 時間框高度與同行下拉（1.9em + 8px = 32.7px）一致，避免撐高整列 */
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time {
+  height: calc(1.9em + 8px);
+  min-height: 0;
+  max-height: calc(1.9em + 8px);
+  align-self: center;
+  overflow: hidden;
+}
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time .time-input,
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time .time-btn {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+/* ===== Phase 3 修正：自定义时间控件与相对偏移组的左右缘对齐 =====
+   相对偏移组内：勾选框 16 + gap 6 → 数值框左缘在轨道起点 +22px；
+   单位选单原本固定 64px 宽，组尾留下 53.93px 空隙，导致「对齐单位右缘」与「与尾按钮留 8px」无法同时成立，
+   故让 .remind-unit 撑满组尾，其右缘即尾按钮左缘前 8px（列 gap）。 */
+.modal.editor-modal .ed-body .remind-row .remind-unit {
+  flex: 1 1 auto;
+  min-width: 64px;
+}
+
+/* 时间控件起点改为对齐 .remind-count 左缘，不再从 .remind-relative 左缘起算；
+   宽度同步扣掉 22px，右缘因此与 .remind-unit 右缘重合，且与 .remind-del 保持列 gap 8px。 */
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time {
+  margin-left: calc(16px + 6px);
+  width: calc(100% - 22px);
+  border-radius: var(--radius, 4px);
+  box-shadow: none;
+  background: var(--input-bg);
+}
+
+/* 边框与底色只由 .time-field 容器承担，时钟按钮清除自身边框、背景与外扩内距 */
+.modal.editor-modal .ed-body .remind-row .time-field.remind-time .time-btn {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+
+/* ===== 重複行程範圍弹窗：放寬卡片並防止按鈕斷字 ===== */
+.modal.confirm-box.scope-box {
+  width: min(560px, 94vw);
+  max-width: 94vw;
+}
+.modal.confirm-box.scope-box .modal-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.modal.confirm-box.scope-box .btn {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+@media (max-width: 520px) {
+  .modal.confirm-box.scope-box .modal-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .modal.confirm-box.scope-box .btn {
+    justify-content: center;
+  }
 }

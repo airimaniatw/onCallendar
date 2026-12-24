@@ -1730,6 +1730,55 @@ function untitledEventTitle() {
   return mainLocale === 'en' ? '(Untitled)' : '(無標題)';
 }
 
+/* Google 事件色只吃 colorId；本地色碼需對應到最接近的官方色，避免寫入失敗或掉色 */
+const GOOGLE_EVENT_COLORS = [
+  { id: '1', hex: '#7986cb' },
+  { id: '2', hex: '#33b679' },
+  { id: '3', hex: '#8e24aa' },
+  { id: '4', hex: '#e67c73' },
+  { id: '5', hex: '#f6bf26' },
+  { id: '6', hex: '#f4511e' },
+  { id: '7', hex: '#039be5' },
+  { id: '8', hex: '#616161' },
+  { id: '9', hex: '#3f51b5' },
+  { id: '10', hex: '#0b8043' },
+  { id: '11', hex: '#d50000' }
+];
+
+function googleColorId(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return '';
+  const target = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  let best = '';
+  let bestDist = Infinity;
+  for (const item of GOOGLE_EVENT_COLORS) {
+    const h = item.hex.replace('#', '');
+    const rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const dist = rgb.reduce((sum, v, i) => sum + (v - target[i]) * (v - target[i]), 0);
+    if (dist < bestDist) { bestDist = dist; best = item.id; }
+  }
+  return best;
+}
+
+/* 反向對應：Google 只回 colorId 時仍能顯示事件顏色，而不是掉回日曆預設色 */
+function googleColorHex(colorId) {
+  const hit = GOOGLE_EVENT_COLORS.find((item) => item.id === String(colorId || '').trim());
+  return hit ? hit.hex.toUpperCase() : '';
+}
+
+/* 寫入 Google 前把本地 color 轉成 colorId，未知欄位不留在 payload 內 */
+function googleEventBody(body) {
+  if (!body || typeof body !== 'object') return body;
+  const next = { ...body };
+  const hex = next.color;
+  delete next.color;
+  if (hex && !next.colorId) {
+    const id = googleColorId(hex);
+    if (id) next.colorId = id;
+  }
+  return next;
+}
+
 function normalizeEvent(raw, calendarId, color, accountId) {
   const start = raw.start || {};
   const end = raw.end || {};
@@ -1744,7 +1793,7 @@ function normalizeEvent(raw, calendarId, color, accountId) {
     allDay: Boolean(start.date),
     start: start.dateTime || start.date,
     end: end.dateTime || end.date,
-    color: color || '#6ea8f0',
+    color: googleColorHex(raw.colorId) || color || '#6ea8f0',
     status: raw.status || 'confirmed',
     sourceType: 'google',
     recurringEventId: raw.recurringEventId || null,
@@ -1960,7 +2009,7 @@ function parseIcsEvents(icsText) {
           allDay: Boolean(cur.dtstart.allDay),
           start: cur.dtstart.allDay ? ymd(start) : start.toISOString(),
           end: cur.dtend && cur.dtend.allDay ? ymd(end) : end.toISOString(),
-          color: defaultCalendarColor(),
+          color: cur.color || defaultCalendarColor(),
           status: cur.status || 'confirmed',
           recurringEventId: null,
           recurrenceId: cur.recurrenceId ? cur.recurrenceId.date.toISOString() : null,
@@ -2017,6 +2066,8 @@ function parseIcsEvents(icsText) {
     } else if (name === 'STATUS') {
       cur.status = value.trim().toLowerCase();
       cur.statusRaw = line;
+    } else if (name === 'COLOR') {
+      cur.color = value.trim();
     } else if (name === 'RRULE' || name === 'EXDATE' || name === 'RDATE' || name === 'EXRULE') {
       if (!cur.recurrence) cur.recurrence = [];
       cur.recurrence.push(line);
@@ -2541,7 +2592,7 @@ ipcMain.handle('gcal:event:create', async (_e, { calendarId, event, accountId })
   const t = resolveTarget(calendarId, accountId);
   const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events`, {
     method: 'POST',
-    body: JSON.stringify(event)
+    body: JSON.stringify(googleEventBody(event))
   }, t.accountId);
   return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
 });
@@ -2550,7 +2601,7 @@ ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, acc
   const t = resolveTarget(calendarId, accountId);
   const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}`, {
     method: 'PATCH',
-    body: JSON.stringify(patch)
+    body: JSON.stringify(googleEventBody(patch))
   }, t.accountId);
   return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
 });
@@ -2654,6 +2705,7 @@ function buildLocalIcs(events) {
     lines.push(`SUMMARY:${icsEscape(ev.summary || ev.title || '')}`);
     if (ev.description) lines.push(`DESCRIPTION:${icsEscape(ev.description)}`);
     if (ev.location) lines.push(`LOCATION:${icsEscape(ev.location)}`);
+    if (ev.color) lines.push(`COLOR:${icsEscape(ev.color)}`);
     if (ev.recurrenceIdRaw) lines.push(ev.recurrenceIdRaw);
     else if (ev.recurrenceId) lines.push(localDateLine('RECURRENCE-ID', ev.recurrenceId, ev.allDay, ev.dtstartMode, ev.dtstartTzid));
     if (ev.statusRaw) lines.push(ev.statusRaw);
@@ -2714,7 +2766,11 @@ function localEventToClient(ev) {
     allDay: Boolean(ev.allDay),
     start: ev.start,
     end: ev.end,
-    color: customCalendarColor('local') || defaultCalendarColor(),
+    /* 事件级 COLOR 优先：本地 ICS 已写入 COLOR 行，读回时不可被日历母体色覆盖。
+       这里用内联正则而非外部校验函数，保持本函数可被既有单测独立装载。 */
+    color: /^#[0-9a-fA-F]{6}$/.test(String(ev.color || '').trim())
+      ? String(ev.color).trim().toUpperCase()
+      : (customCalendarColor('local') || defaultCalendarColor()),
     status: ev.status || 'confirmed',
     sourceType: 'local',
     uid,
@@ -2812,6 +2868,9 @@ ipcMain.handle('calendar:local:save', async (_e, payload = {}) => {
     summary,
     description: body.description === undefined ? String(existing && existing.description || '') : String(body.description || ''),
     location: body.location === undefined ? String(existing && existing.location || '') : String(body.location || ''),
+    color: body.color === undefined
+      ? String(existing && existing.color || '')
+      : String(body.color || ''),
     allDay,
     start,
     end,
@@ -3041,7 +3100,8 @@ ipcMain.handle('calendar:sync-ics', async (_e, payload = {}) => {
           icsSourceId: src.id,
           icsGroup: src.group || '預設',
           icsLabel: label,
-          color: colorForIcsSource(src)
+          /* 订阅源内若单笔事件自带 COLOR，优先保留，其次才回退到源级颜色 */
+          color: isValidHexColor(ev.color) ? String(ev.color).trim().toUpperCase() : colorForIcsSource(src)
         });
       }
     } catch (err) {

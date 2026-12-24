@@ -33,14 +33,17 @@
   state.syncHint = { key: '', args: [] };
   const $ = (id) => document.getElementById(id);
 
-  const RANGE_LABELS = {
-    current: T.rangeCurrent,
-    prevMonth: T.rangePrevMonth,
-    halfYear: T.rangeHalfYear,
-    thisYear: T.rangeThisYear,
-    threeYears: T.rangeThreeYears,
-    all: T.rangeAll
-  };
+  /* 範圍標籤必須每次現取：若在模組載入時快照成字串，切換語系後會殘留舊語言 */
+  function rangeLabels() {
+    return {
+      current: T.rangeCurrent,
+      prevMonth: T.rangePrevMonth,
+      halfYear: T.rangeHalfYear,
+      thisYear: T.rangeThisYear,
+      threeYears: T.rangeThreeYears,
+      all: T.rangeAll
+    };
+  }
 
   function setStatus(key, ...args) {
     state.status = { key: key || '', args };
@@ -634,6 +637,7 @@
       location: ev.location || '',
       description: ev.description || ''
     };
+    if (ev.color) body.color = String(ev.color).toUpperCase();
     /* 撤銷刪除時要沿用原 UID，否則重建後會變成另一顆事件。 */
     if (ev.uid) body.uid = String(ev.uid);
     if (ev.iCalUID) body.iCalUID = String(ev.iCalUID);
@@ -1674,7 +1678,13 @@
     /* Deep-copy the source before building the new payload: drag-copy must never mutate the parent event. */
     const src = JSON.parse(JSON.stringify(ev));
     const body = { summary: src.title, location: src.location, description: src.description };
+    /* 顏色是事件層級欄位：拖曳複製必須一併帶入，否則本地日曆會回退成母體色、雲端會回退成日曆色 */
+    if (src.color) body.color = String(src.color).toUpperCase();
     if (src.reminders) body.reminders = JSON.parse(JSON.stringify(src.reminders));
+    /* 複製「重複主事件」時保留 RRULE；複製「單次實例」則刻意只產生單次行程 */
+    if (!src.recurringEventId && Array.isArray(src.recurrence) && src.recurrence.length) {
+      body.recurrence = src.recurrence.slice();
+    }
     if (src.allDay) {
       body.start = { date: DU.ymd(DU.addDays(DU.parseYmd(src.start), delta)), dateTime: null, timeZone: null };
       body.end = { date: DU.ymd(DU.addDays(DU.parseYmd(src.end), delta)), dateTime: null, timeZone: null };
@@ -1743,7 +1753,7 @@
       return;
     }
     els.searchPanel.hidden = false;
-    els.searchRangeLabel.textContent = RANGE_LABELS[state.searchRange] || T.rangeCurrent;
+    els.searchRangeLabel.textContent = rangeLabels()[state.searchRange] || T.rangeCurrent;
     els.searchTitle.textContent = `${T.searchResults}（${state.searchHits.length}）`;
 
     els.searchResults.innerHTML = '';
@@ -1975,7 +1985,7 @@
 
     els.searchRangeBtn.addEventListener('click', () => {
       PK.select(els.searchRangeBtn,
-        Object.entries(RANGE_LABELS).map(([v, l]) => ({ value: v, label: l })),
+        Object.entries(rangeLabels()).map(([v, l]) => ({ value: v, label: l })),
         state.searchRange,
         (v) => { state.searchRange = v; runSearch(); });
     });

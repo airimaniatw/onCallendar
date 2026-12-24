@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('api', {
     pickDir: () => ipcRenderer.invoke('calendar:pick-local-dir'),
     list: () => ipcRenderer.invoke('calendar:local:list'),
     save: (payload) => ipcRenderer.invoke('calendar:local:save', payload),
+    split: (payload) => ipcRenderer.invoke('calendar:local:split', payload),
     remove: (payload) => ipcRenderer.invoke('calendar:local:delete', payload),
     backup: () => ipcRenderer.invoke('calendar:local:backup')
   },
