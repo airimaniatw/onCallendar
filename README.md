@@ -107,6 +107,26 @@ Releases provide two distribution formats—choose whichever fits your setup:
   4. Launch with `npm start` or `onCallendar.vbs` (optional: `npm run dist:win` or `npm run dist:mac`).
 
 * **Path B (Non-CLI setup via double-click, normal launcher afterward)**
+<<<<<<< HEAD
+
+  1. Download and extract `onCallendar-v1.1.0-source.7z`.
+  2. Double-click `install-deps.bat` (if Node.js is missing, it tries `winget` for Node.js LTS; double-click `install-deps.bat` a second time to finish installing dependencies).
+  3. Launch normally by double-clicking `onCallendar.vbs` (if `winget` or Node.js installation is blocked, use `onCallendar 1.1.0.exe` instead).
+
+### Footprint & Security
+
+* Portable executable: \~71 MB (bundled Electron runtime + `app.asar`).
+* Source archive: \~224 KB (no `node_modules` or bundled Electron binary).
+* Local configs, `.ics` files, and OAuth tokens (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files) are gitignored and excluded from release artifacts.
+
+### Known Limitations
+
+* Source archives require Node.js, network access, and `npm install`; on locked-down machines without `winget`, prefer `onCallendar 1.1.0.exe`.
+* Direct drag-to-resize for event duration is not supported yet.
+* Event pinning (unsupported natively by Google Calendar) is not provided.
+* The toolbar cannot be hidden independently of invocation; image OCR relies on Windows system OCR; wider search ranges take longer.
+=======
+>>>>>>> 34381fe (docs: update README for v1.1.0 and add feature screenshots)
 
   1. Download and extract `onCallendar-v1.1.0-source.7z`.
   2. Double-click `install-deps.bat` (if Node.js is missing, it tries `winget` for Node.js LTS; double-click `install-deps.bat` a second time to finish installing dependencies).
