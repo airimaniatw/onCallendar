@@ -1,9 +1,8 @@
 # onCallendar
 
-> **on call + calendar = onCallendar**
-> 低干擾高效率的分流桌面行事曆——該看的時候浮出來，看完就退回背景。
+> **on call + calendar = onCallendar** 低干擾高效率的分流桌面行事曆——該看的時候浮出來，看完就退回背景。
 
-[中文](#中文) | [English](#english)
+[中文](#%E4%B8%AD%E6%96%87) | [English](#english)
 
 ## 中文
 
@@ -34,23 +33,30 @@
 
 ### 安裝方式
 
-**要下載 Release 的 `.7z` 嗎？要。** 但 `onCallendar-1.0.1-source.7z`（約 164 KB）是**原始碼壓縮包**，不含 `electron.exe`，必須先完成安裝再啟動。
+Release 提供兩種包，依需求選一種即可：
+
+* **免安裝執行檔（`onCallendar 1.1.0.exe`，Windows x64 portable，約 71 MB）**：免裝 Node.js、免跑 `npm install`，下載後直接雙擊啟動。
+
+* **原始碼壓縮包（`onCallendar-v1.1.0-source.7z`，約 224 KB）**：不含 `node_modules` 與 Electron 執行檔，需自行安裝相依套件後啟動。
 
 * **途徑 A（自己會裝 Node.js、會用命令提示字元跑 npm）**
-  1. 下載並解壓 `onCallendar-1.0.1-source.7z`。
+
+  1. 下載並解壓 `onCallendar-v1.1.0-source.7z`。
   2. 安裝 Node.js LTS（含 `npm`）。
   3. 在解壓資料夾執行 `npm install`。
   4. 啟動：執行 `npm start`（或雙擊 `onCallendar.vbs`）。需要自建安裝包可跑 `npm run dist:win` 或 `npm run dist:mac`。
 
-* **途徑 B（不懂 途徑 A 在說什麼、只想按兩下安裝，之後用正常入口開啟）**
-  1. 下載並解壓 `onCallendar-1.0.1-source.7z`。
+* **途徑 B（不懂途徑 A 在說什麼、只想按兩下安裝，之後用正常入口開啟）**
+
+  1. 下載並解壓 `onCallendar-v1.1.0-source.7z`。
   2. 雙擊 `install-deps.bat` 安裝相依套件（若缺 Node.js 會嘗試用 `winget` 裝 Node.js LTS；裝完後再雙擊一次 `install-deps.bat` 完成套件安裝）。
-  3. 日常啟動：雙擊 `onCallendar.vbs` 開啟行事曆（若封鎖 `winget` 或禁止安裝 Node.js，此原始碼包無法在該機啟動）。
+  3. 日常啟動：雙擊 `onCallendar.vbs` 開啟行事曆（若封鎖 `winget` 或禁止安裝 Node.js，此原始碼包無法在該機啟動，請改用 `onCallendar 1.1.0.exe`）。
 
 ### 程式體積
 
-* Release 原始碼包（`onCallendar-1.0.1-source.7z`）約 **164 KB**，不含 `node_modules`（本機含依賴約 544 MB）與獨立 Electron 執行檔。
-* 以 Electron 33 執行時實測，完成依賴安裝並啟動後總佔用約 **269 MB**（執行時約 268.04 MB，含 `electron.exe` 約 180 MB、`locales` 約 40 MB；應用本體約 0.57 MB），建議放在獨立工具資料夾而非系統桌面。
+* **免安裝執行檔（`onCallendar 1.1.0.exe`）**：約 **71 MB**（已內含 Electron 執行環境與 `app.asar`，首次解壓啟動會占部分暫存空間）。
+* **原始碼包（`onCallendar-v1.1.0-source.7z`）**：約 **224 KB**，不含 `node_modules` 與獨立 Electron 執行檔。
+* **開發／依賴環境參考**：以 Electron 33 執行時實測，完成依賴安裝並啟動後總佔用約 **269 MB**（執行時約 268.04 MB，含 `electron.exe` 約 180 MB、`locales` 約 40 MB；應用本體約 0.57 MB），建議放在獨立工具資料夾而非系統桌面。
 
 ### 使用語言
 
@@ -58,7 +64,7 @@
 
 ### 安全邊界
 
-* 原始碼開源可檢視，設定與權杖存放於本機（`config.local.json`、`settings.local.json` 與權杖檔已列入 `.gitignore`）。
+* 原始碼開源可檢視，設定與權杖存放於本機（`onCallendar.json`、`local.ics`、`config.local.json`、`settings.local.json` 與權杖檔已列入 `.gitignore`，打包與原始碼包均不納入）。
 * 採本機端 OAuth PKCE 搭配自填 ID，不經過第三方中繼伺服器代收帳密。
 * 匯出的備份檔若含帳號、權杖或私密訂閱網址，視同敏感資料保存，勿公開分享。
 
@@ -70,12 +76,14 @@
 
 ### 已知限制
 
-* Release 的 164 KB `.7z` 為原始碼包，首次使用需 Node.js、網路與 `npm install`；無開發環境或封鎖 `winget` 的機器無法僅靠解壓直接開窗。
+* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境或封鎖 `winget` 的機器請改用 `onCallendar 1.1.0.exe`。
 * 不支援直接拖曳調整事件時長（尚未定出不易誤觸的互動與防呆機制）。
 * 不提供 Google 原生未支援的「活動釘選」屬性。
 * 工具列僅支援呼叫不獨立隱藏；圖片 OCR 僅支援 Windows 系統 OCR；搜尋區間越大耗時越長。
 
 MIT License（[授權條款](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file)）
+
+---
 
 ## English
 
@@ -85,17 +93,36 @@ A low-friction, source-isolated desktop calendar widget that surfaces when you g
 
 ### Installation
 
-**Should you download the Release `.7z`? Yes.** However, `onCallendar-1.0.1-source.7z` (~164 KB) is a **source archive** with no `electron.exe`; install dependencies before launching.
+Releases provide two distribution formats—choose whichever fits your setup:
+
+* **Portable executable (`onCallendar 1.1.0.exe`, Windows x64, \~71 MB)**: No Node.js or `npm install` required; double-click to run.
+
+* **Source archive (`onCallendar-v1.1.0-source.7z`, \~224 KB)**: Excludes `node_modules` and Electron binaries; install dependencies before launching.
 
 * **Path A (Node.js and npm in terminal)**
-  1. Download and extract `onCallendar-1.0.1-source.7z`.
+
+  1. Download and extract `onCallendar-v1.1.0-source.7z`.
   2. Install Node.js LTS (including `npm`).
   3. Run `npm install`.
   4. Launch with `npm start` or `onCallendar.vbs` (optional: `npm run dist:win` or `npm run dist:mac`).
 
 * **Path B (Non-CLI setup via double-click, normal launcher afterward)**
-  1. Download and extract `onCallendar-1.0.1-source.7z`.
+
+  1. Download and extract `onCallendar-v1.1.0-source.7z`.
   2. Double-click `install-deps.bat` (if Node.js is missing, it tries `winget` for Node.js LTS; double-click `install-deps.bat` a second time to finish installing dependencies).
-  3. Launch normally by double-clicking `onCallendar.vbs` (if `winget` or Node.js installation is blocked, this source archive cannot run).
+  3. Launch normally by double-clicking `onCallendar.vbs` (if `winget` or Node.js installation is blocked, use `onCallendar 1.1.0.exe` instead).
+
+### Footprint & Security
+
+* Portable executable: \~71 MB (bundled Electron runtime + `app.asar`).
+* Source archive: \~224 KB (no `node_modules` or bundled Electron binary).
+* Local configs, `.ics` files, and OAuth tokens (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files) are gitignored and excluded from release artifacts.
+
+### Known Limitations
+
+* Source archives require Node.js, network access, and `npm install`; on locked-down machines without `winget`, prefer `onCallendar 1.1.0.exe`.
+* Direct drag-to-resize for event duration is not supported yet.
+* Event pinning (unsupported natively by Google Calendar) is not provided.
+* The toolbar cannot be hidden independently of invocation; image OCR relies on Windows system OCR; wider search ranges take longer.
 
 MIT License ([License](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file))
