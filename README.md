@@ -1,6 +1,7 @@
 # onCallendar
 
-> **on call + calendar = onCallendar** 低干擾高效率的分流桌面行事曆——該看的時候浮出來，看完就退回背景。
+> **on call + calendar = onCallendar** 低干擾高效率的分流桌面行事曆——該看的時候浮出來，看完就退回背景。  
+> A low-friction, source-isolated desktop calendar widget—surfaces when you glance, steps back when you work.
 
 [中文](#%E4%B8%AD%E6%96%87) | [English](#english)
 
@@ -30,6 +31,60 @@
 | FB 看到想去的活動，文案又臭又長或整張塞在圖片裡，手動抄日期時間又慢又容易漏，最後乾脆不記 | 剪貼簿圖文半自動建檔，把資訊帶入對應欄位 |
 | 重灌、換機或 Windows 異常把 `AppData` 清掉，原本的視窗偏好與連線得從頭配，花時間卻沒產出 | JSON 匯出／匯入設定備份，換機或災後快速接續 |
 | 閉源付費工具改了規則或遇到怪 bug 只能等官方，想看怎麼存資料、怎麼改行為卻沒有著力點 | 開源可檢視、可自行調整，本機掌握設定與授權邊界 |
+
+
+### 特色展示 (點擊展開截圖)
+
+<details>
+<summary><strong>邊緣觸發顯示</strong> — 滑鼠移至邊緣、停駐延遲與釘選置頂／透明度設定</summary>
+
+<img src="assets/readme/01-reveal.jpg" alt="邊緣觸發顯示" />
+
+</details>
+
+<details>
+<summary><strong>剪貼簿辨識</strong> — 貼上文案或海報 OCR 自動解析日期、時間與地點</summary>
+
+<img src="assets/readme/02-clipboard.jpg" alt="剪貼簿辨識" />
+<img src="assets/readme/02-ocr.jpg" alt="圖片 OCR 辨識" />
+
+</details>
+
+<details>
+<summary><strong>拖曳與熱鍵</strong> — 滑鼠拖曳、Ctrl 複製與全域／局部熱鍵</summary>
+
+<img src="assets/readme/03-drag-hotkey.jpg" alt="拖曳與熱鍵" />
+
+</details>
+
+<details>
+<summary><strong>工具列氣泡</strong> — 滑鼠／組合鍵行為設定與系統匣本週行程氣泡</summary>
+
+<img src="assets/readme/04-icon.jpg" alt="工具列氣泡" />
+
+</details>
+
+<details>
+<summary><strong>自訂週月檢視</strong> — 月／週視圖切換、目前所在週置頂與可調整顯示行數</summary>
+
+<img src="assets/readme/05-view.jpg" alt="自訂週月檢視" />
+
+</details>
+
+<details>
+<summary><strong>支援地圖與連結</strong> — 直接點擊開啟附註超連結與外部地圖</summary>
+
+<img src="assets/readme/06-link.jpg" alt="支援地圖與連結" />
+
+</details>
+
+<details>
+<summary><strong>明亮與黑暗模式</strong> — 可切換明亮／黑暗模式與介面語系</summary>
+
+<img src="assets/readme/00-theme.jpg" alt="明亮與黑暗模式" />
+
+</details>
+
 
 ### 安裝方式
 
@@ -87,62 +142,131 @@ MIT License（[授權條款](https://github.com/airimaniatw/onCallendar/tree/mai
 
 ## English
 
-### What it is
+### What It Is
 
-A low-friction, source-isolated desktop calendar widget that surfaces when you glance and steps back when you work.
+A low-friction, high-efficiency desktop calendar widget with source isolation—separating daily schedules, occasional events, and shared lists so it never hijacks your main workspace.
+
+### Design Dimensions
+
+Ordered by everyday workflow:
+
+1. **Data Boundaries**: Switch between Google Calendar, ICS subscriptions, and local calendars to prevent external schedules from flooding the view or leaking in screenshots.
+2. **Spatial Footprint**: Pin-to-top, blur-sink, opacity, edge slide-in/out, and a system tray bubble—no permanent taskbar hogging.
+3. **Interaction Friction**: Drag-and-drop in both main cells and `+N` popovers, `Ctrl` to duplicate, `Esc` to cancel, clipboard quick-create, and multi-step undo from the status bar.
+4. **Trust & Transparency**: Open-source and auditable, using OAuth PKCE and user-supplied credentials with no third-party relay servers.
+5. **Disaster Recovery**: Portable JSON backups to restore preferences and connection state after a reinstall or PC migration.
+
+### Pain Points Solved
+
+| Scenario & Pain Point | Design & Solution |
+| --- | --- |
+| Concert dates, exhibitions, and family lists all crammed into one view destroy signal-to-noise—burying priorities, stealing focus, and exposing private events during screenshots or screen shares | Source-isolated switching so only the calendar you care about right now takes the stage |
+| Checking a date while writing, coding, or replying means switching browser tabs or dragging windows around, breaking flow | Edge slide-in/out, temporary pin-to-top, blur-sink, and a tray bubble for this week's schedule |
+| Rescheduling a holiday trip or booking the next yoga class shouldn't require reopening a form, and accidental edits or deletions shouldn't force a manual hunt | Drag-to-reschedule, `Ctrl` duplicate, and multi-step status-bar undo so you can step right back |
+| Event posts on Facebook are walls of text or locked inside flyers—manual entry is slow and error-prone, so you skip logging them | Semi-automated text and image OCR clipboard import mapped directly into form fields |
+| Reinstalling Windows, switching machines, or an `AppData` wipe forces you to rebuild window prefs and connections from scratch | JSON export/import backup for fast migration or post-crash recovery |
+| Closed-source paid tools change rules or ship weird bugs and leave you waiting with no way to inspect storage or tweak behavior | Open-source, inspectable, and customizable with local control over settings and licensing boundaries |
+
+### Feature Showcase (Click to expand screenshots)
+
+<details>
+<summary><strong>Edge Reveal</strong> — Hover/edge trigger, dwell delay, pin-to-top & opacity</summary>
+
+<img src="assets/readme/01-reveal.jpg" alt="Edge Reveal" />
+
+</details>
+
+<details>
+<summary><strong>Clipboard & OCR Import</strong> — Parse dates, times & locations from text or images</summary>
+
+<img src="assets/readme/02-clipboard.jpg" alt="Clipboard Import" />
+<img src="assets/readme/02-ocr.jpg" alt="OCR Import" />
+
+</details>
+
+<details>
+<summary><strong>Drag & Hotkeys</strong> — Drag-and-drop, Ctrl copy & global/local hotkeys</summary>
+
+<img src="assets/readme/03-drag-hotkey.jpg" alt="Drag & Hotkeys" />
+
+</details>
+
+<details>
+<summary><strong>Toolbar & Tray Bubble</strong> — Mouse/combo actions & weekly schedule bubble</summary>
+
+<img src="assets/readme/04-icon.jpg" alt="Toolbar & Tray Bubble" />
+
+</details>
+
+<details>
+<summary><strong>Custom Week & Month View</strong> — View toggle, pin current week & row count</summary>
+
+<img src="assets/readme/05-view.jpg" alt="Custom Week & Month View" />
+
+</details>
+
+<details>
+<summary><strong>Maps & Links</strong> — Open note URLs and external maps directly</summary>
+
+<img src="assets/readme/06-link.jpg" alt="Maps & Links" />
+
+</details>
+
+<details>
+<summary><strong>Light & Dark Theme</strong> — Switch light/dark themes & UI language</summary>
+
+<img src="assets/readme/00-theme.jpg" alt="Light & Dark Theme" />
+
+</details>
 
 ### Installation
 
-Releases provide two distribution formats—choose whichever fits your setup:
+Releases provide two distribution formats—pick whichever fits your setup:
 
-* **Portable executable (`onCallendar 1.1.0.exe`, Windows x64, \~71 MB)**: No Node.js or `npm install` required; double-click to run.
+* **Portable executable (`onCallendar 1.1.0.exe`, Windows x64 portable, ~71 MB)**: No Node.js or `npm install` required; double-click to run.
 
-* **Source archive (`onCallendar-v1.1.0-source.7z`, \~224 KB)**: Excludes `node_modules` and Electron binaries; install dependencies before launching.
+* **Source archive (`onCallendar-v1.1.0-source.7z`, ~224 KB)**: Excludes `node_modules` and the Electron binary; install dependencies before launching.
 
-* **Path A (Node.js and npm in terminal)**
-
-  1. Download and extract `onCallendar-v1.1.0-source.7z`.
-  2. Install Node.js LTS (including `npm`).
-  3. Run `npm install`.
-  4. Launch with `npm start` or `onCallendar.vbs` (optional: `npm run dist:win` or `npm run dist:mac`).
-
-* **Path B (Non-CLI setup via double-click, normal launcher afterward)**
-<<<<<<< HEAD
+* **Path A (Comfortable with Node.js and running `npm` in a terminal)**
 
   1. Download and extract `onCallendar-v1.1.0-source.7z`.
-  2. Double-click `install-deps.bat` (if Node.js is missing, it tries `winget` for Node.js LTS; double-click `install-deps.bat` a second time to finish installing dependencies).
-  3. Launch normally by double-clicking `onCallendar.vbs` (if `winget` or Node.js installation is blocked, use `onCallendar 1.1.0.exe` instead).
+  2. Install Node.js LTS (includes `npm`).
+  3. Run `npm install` inside the extracted folder.
+  4. Launch with `npm start` (or double-click `onCallendar.vbs`). To build installers locally, run `npm run dist:win` or `npm run dist:mac`.
 
-### Footprint & Security
+* **Path B (Just want double-click setup, then normal entry points)**
 
-* Portable executable: \~71 MB (bundled Electron runtime + `app.asar`).
-* Source archive: \~224 KB (no `node_modules` or bundled Electron binary).
-* Local configs, `.ics` files, and OAuth tokens (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files) are gitignored and excluded from release artifacts.
+  1. Download and extract `onCallendar-v1.1.0-source.7z`.
+  2. Double-click `install-deps.bat` to install dependencies (if Node.js is missing, it tries `winget` for Node.js LTS; run `install-deps.bat` once more afterward to finish).
+  3. Daily launch: double-click `onCallendar.vbs` (if `winget` is blocked or Node.js installs are disallowed, use `onCallendar 1.1.0.exe` instead).
+
+### Footprint
+
+* **Portable executable (`onCallendar 1.1.0.exe`)**: ~**71 MB** (bundles the Electron runtime and `app.asar`; first extraction/launch uses temporary disk space).
+* **Source archive (`onCallendar-v1.1.0-source.7z`)**: ~**224 KB**, excluding `node_modules` and a standalone Electron binary.
+* **Dev / dependency reference**: Measured on Electron 33 after dependency install, total footprint is ~**269 MB** (~268.04 MB at runtime, including `electron.exe` ~180 MB and `locales` ~40 MB; app code ~0.57 MB). Keep it in a dedicated tools folder rather than on the desktop.
+
+### Tech Stack
+
+Built with Electron plus JavaScript/HTML/CSS (decoupled main process, preload bridge, renderer views, and locale modules) for portability and local maintainability.
+
+### Security Boundaries
+
+* Open-source and auditable; settings and tokens stay local (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files are in `.gitignore` and excluded from builds and source archives).
+* Local OAuth PKCE with user-supplied client IDs—no third-party relay server handles credentials.
+* Treat exported backups as sensitive if they contain accounts, tokens, or private subscription URLs; do not share publicly.
+
+### Sign-In
+
+1. Create a **Desktop app** OAuth client in Google Cloud Console and enable the Google Calendar API.
+2. Under **Settings → Accounts**, enter your **OAuth Client ID** (and **OAuth Client Secret** only if needed; desktop flows prefer PKCE).
+3. Click connect to authorize—or start with ICS or local calendars if you prefer to skip OAuth.
 
 ### Known Limitations
 
-* Source archives require Node.js, network access, and `npm install`; on locked-down machines without `winget`, prefer `onCallendar 1.1.0.exe`.
-* Direct drag-to-resize for event duration is not supported yet.
-* Event pinning (unsupported natively by Google Calendar) is not provided.
-* The toolbar cannot be hidden independently of invocation; image OCR relies on Windows system OCR; wider search ranges take longer.
-=======
->>>>>>> 34381fe (docs: update README for v1.1.0 and add feature screenshots)
-
-  1. Download and extract `onCallendar-v1.1.0-source.7z`.
-  2. Double-click `install-deps.bat` (if Node.js is missing, it tries `winget` for Node.js LTS; double-click `install-deps.bat` a second time to finish installing dependencies).
-  3. Launch normally by double-clicking `onCallendar.vbs` (if `winget` or Node.js installation is blocked, use `onCallendar 1.1.0.exe` instead).
-
-### Footprint & Security
-
-* Portable executable: \~71 MB (bundled Electron runtime + `app.asar`).
-* Source archive: \~224 KB (no `node_modules` or bundled Electron binary).
-* Local configs, `.ics` files, and OAuth tokens (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files) are gitignored and excluded from release artifacts.
-
-### Known Limitations
-
-* Source archives require Node.js, network access, and `npm install`; on locked-down machines without `winget`, prefer `onCallendar 1.1.0.exe`.
-* Direct drag-to-resize for event duration is not supported yet.
-* Event pinning (unsupported natively by Google Calendar) is not provided.
-* The toolbar cannot be hidden independently of invocation; image OCR relies on Windows system OCR; wider search ranges take longer.
+* Source archives (`.7z`) require Node.js, network access, and `npm install` on first run; use `onCallendar 1.1.0.exe` on locked-down machines or where `winget` is blocked.
+* Direct drag-to-resize event duration is not supported yet (interaction and guardrails are still TBD).
+* No "pin event" property, as Google Calendar does not support it natively.
+* The toolbar only supports toggle/reveal rather than independent hiding; image OCR is Windows-only; wider search ranges take longer.
 
 MIT License ([License](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file))
