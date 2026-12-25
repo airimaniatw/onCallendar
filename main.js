@@ -172,6 +172,7 @@ let authState = { phase: 'idle', error: '', startedAt: 0, updatedAt: Date.now() 
 const AUTH_TIMEOUT_MS = 90 * 1000;
 let opacityTimer = null;
 let saveTimer = null;
+let boundsReady = false;
 
 /* ==================================================================
  * 設定讀寫
@@ -402,6 +403,38 @@ function saveSettings(patch) {
   return writeSettings(next);
 }
 
+/* 螢幕 id 漂移時的第二層匹配：取與上次矩形交集面積最大的螢幕 */
+function displayForBounds(bounds) {
+  if (!bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) return null;
+  const bw = Number(bounds.width) || 0;
+  const bh = Number(bounds.height) || 0;
+  if (!bw || !bh) return null;
+  let best = null;
+  let bestArea = 0;
+  for (const d of screen.getAllDisplays()) {
+    const wa = d.workArea || d.bounds;
+    if (!wa) continue;
+    const w = Math.min(bounds.x + bw, wa.x + wa.width) - Math.max(bounds.x, wa.x);
+    const h = Math.min(bounds.y + bh, wa.y + wa.height) - Math.max(bounds.y, wa.y);
+    const area = Math.max(0, w) * Math.max(0, h);
+    if (area > bestArea) { bestArea = area; best = d; }
+  }
+  return bestArea > 0 ? best : null;
+}
+
+/* 位置落盤：bounds、displayId 與（非桌面尺寸模式的）screenBounds 走同一條路徑 */
+function persistWindowBounds() {
+  if (!mainWindow || mainWindow.isDestroyed() || !boundsReady) return;
+  const bounds = mainWindow.getBounds();
+  const disp = screen.getDisplayMatching(bounds);
+  const s = loadSettings();
+  const patch = { window: { bounds, displayId: String(disp.id) } };
+  if (!s.window.desktopSize && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
+    patch.window.screenBounds = rememberScreenBounds(s, disp, bounds);
+  }
+  saveSettings(patch);
+}
+
 /* ==================================================================
  * 主視窗
  * ================================================================== */
@@ -433,14 +466,20 @@ function createMainWindow() {
   const savedDisplay = s.window.displayId
     ? screen.getAllDisplays().find((d) => String(d.id) === String(s.window.displayId))
     : null;
-  const restoreDisplay = savedDisplay || screen.getPrimaryDisplay();
+  /* 螢幕 id 漂移時，改用與上次矩形交集面積最大的螢幕 */
+  const restoreDisplay = savedDisplay || displayForBounds(savedBounds) || screen.getPrimaryDisplay();
   const remembered = s.window && s.window.screenBounds
     ? s.window.screenBounds[displayKey(restoreDisplay)]
     : null;
-  const restored = normalizeBoundsForDisplay(remembered, restoreDisplay);
-  const b = restored || (Number.isFinite(savedBounds.x) && Number.isFinite(savedBounds.y)
-    ? clampBoundsToWorkArea(savedBounds, restoreDisplay.workArea || restoreDisplay.bounds)
-    : savedBounds);
+  /* screenBounds 未命中時不可讓 normalize 的預設居中吞掉有效的 window.bounds */
+  const hasSavedXY = Boolean(savedBounds)
+    && Number.isFinite(savedBounds.x)
+    && Number.isFinite(savedBounds.y);
+  const b = remembered
+    ? normalizeBoundsForDisplay(remembered, restoreDisplay)
+    : (hasSavedXY
+      ? clampBoundsToWorkArea(savedBounds, restoreDisplay.workArea || restoreDisplay.bounds)
+      : defaultBoundsForDisplay(restoreDisplay));
 
   const opts = {
     width: b.width || 940,
@@ -501,7 +540,6 @@ function createMainWindow() {
   mainWindow.on('focus', () => collapseBubble('main-focus'));
   mainWindow.loadFile(path.join(__dirname, 'src/index.html'));
 
-  let boundsReady = false;
   mainWindow.once('ready-to-show', () => {
     initializeMainWindowRuntime('ready');
     showMainWindowInactive();
@@ -511,17 +549,7 @@ function createMainWindow() {
   const remember = () => {
     if (!boundsReady) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      const bounds = mainWindow.getBounds();
-      const disp = screen.getDisplayMatching(bounds);
-      const settings = loadSettings();
-      const patch = { window: { bounds, displayId: String(disp.id) } };
-      if (!settings.window.desktopSize && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
-        patch.window.screenBounds = rememberScreenBounds(settings, disp, bounds);
-      }
-      saveSettings(patch);
-    }, 500);
+    saveTimer = setTimeout(persistWindowBounds, 500);
   };
 
   mainWindow.on('resize', remember);
@@ -532,6 +560,7 @@ function createMainWindow() {
   });
 
   // 點擊關閉鈕 → 結束程式（Windows 慣例）
+  mainWindow.on('close', () => persistWindowBounds());
   mainWindow.on('closed', () => { mainWindow = null; mainWindowShown = false; });
 
   /* onCallendar 不進工作列，也不該被 Win+M / 顯示桌面最小化掉 */
@@ -723,6 +752,16 @@ function syncMainWindowWorkArea() {
   const next = clampBoundsToWorkArea(b, wa);
   if (next.x !== b.x || next.y !== b.y || next.width !== b.width || next.height !== b.height) {
     mainWindow.setBounds(next);
+    /* 座標被修正時一併更新該螢幕的記憶，避免下次仍從舊座標算起 */
+    if (!loadSettings().window.desktopSize) {
+      saveSettings({
+        window: {
+          bounds: next,
+          displayId: String(disp.id),
+          screenBounds: rememberScreenBounds(null, disp, next)
+        }
+      });
+    }
   }
 }
 
@@ -3318,6 +3357,8 @@ ipcMain.handle('win:reveal', (_e, on, mods, explicit) => {
     edgeRestoreTimer = null;
     edgeActive = false;
   }
+  /* 下沉後的冷卻期內，滑鼠移動不立刻把視窗重新拉回前景 */
+  if (!explicit && Date.now() < escSinkCooldownUntil) return windowState;
   hoverReveal = true;
   applyWindowState('reveal-on');
   return windowState;
@@ -3365,6 +3406,7 @@ ipcMain.handle('win:modal', (_e, on) => {
   let lowerAfter = false;
   if (on && modalDepth === 1) {
     edgeBeforeModal = edgeActive;
+    escUnpinnedUntil = 0;
     clearNoneSettle();
     clearModalSettle();
     modalTransitionUntil = Date.now() + 450;
@@ -3457,6 +3499,8 @@ ipcMain.handle('win:setBounds', (_e, { x, y, width, height }) => {
 });
 ipcMain.handle('win:getBounds', () => (mainWindow ? mainWindow.getBounds() : null));
 ipcMain.handle('win:alwaysOnTop', (_e, flag) => setAlwaysOnTop(flag));
+/* Esc 兩段式：第一次掉釘、第二次下沉 */
+ipcMain.handle('win:esc-unpin', () => handleEscUnpin());
 /* 渲染端同步目前 Ctrl/Alt 狀態，供主進程邊緣輪詢使用 */
 ipcMain.on('win:modifiers', (_e, mods) => {
   modifierState = {
@@ -3716,10 +3760,20 @@ app.whenReady().then(() => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
     const b = mainWindow.getBounds();
-    const next = clampBoundsToWorkArea(b, screen.getDisplayMatching(b).workArea);
+    const disp = screen.getDisplayMatching(b);
+    const next = clampBoundsToWorkArea(b, disp.workArea || disp.bounds);
     if (next.x !== b.x || next.y !== b.y || next.width !== b.width || next.height !== b.height) {
       mainWindow.setBounds(next);
-      saveSettings({ window: { bounds: next, displayId: String(screen.getDisplayMatching(next).id) } });
+      /* 座標修正時同步更新該螢幕的 screenBounds，避免只改 bounds 造成下次回到預設位置 */
+      if (!loadSettings().window.desktopSize) {
+        saveSettings({
+          window: {
+            bounds: next,
+            displayId: String(disp.id),
+            screenBounds: rememberScreenBounds(null, disp, next)
+          }
+        });
+      }
     }
   });
   createTray();
@@ -3739,6 +3793,9 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
+  /* 退出前同步補寫一次，避免 500ms 防抖窗口內關機丟失最後位置 */
+  persistWindowBounds();
+  clearTimeout(saveTimer);
   globalShortcut.unregisterAll();
   clearInterval(edgePollTimer);
   clearTimeout(edgeRestoreTimer);
