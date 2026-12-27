@@ -125,7 +125,7 @@ window.CW.api = (function () {
       for (let i = 0; i < dayCount; i++) {
         const key = DU.ymd(DU.addDays(start, i));
         if (!index.has(key)) index.set(key, []);
-        if (i === 0) index.get(key).push(ev);
+        index.get(key).push(ev);
       }
     }
     for (const arr of index.values()) {

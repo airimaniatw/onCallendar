@@ -2084,6 +2084,7 @@ textarea { min-height: 72px; }
   display: block;
   padding: 5px 8px;
   border-bottom: 1px solid var(--line-soft-2);
+  box-shadow: inset 2px 0 0 var(--c, var(--accent));
   cursor: pointer;
 }
 .ev-more-line:last-child { border-bottom: none; }
@@ -2093,11 +2094,27 @@ textarea { min-height: 72px; }
 
 /* 兩類浮層字級與行高一致，皆跟隨行程字級 */
 .ev-tip,
+.ev-more,
 .more-pop {
   font-size: calc(var(--event-font) * var(--scale));
   line-height: 1.5;
 }
-.ev-tip { max-width: 360px; padding: 0; }
+.ev-tip {
+  width: fit-content;
+  max-width: 340px;
+  max-width: min(340px, calc(100vw - 12px));
+  max-height: 340px;
+  padding: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+.ev-more {
+  width: 340px;
+  max-width: calc(100vw - 12px);
+  max-height: 340px;
+  padding: 0;
+  box-sizing: border-box;
+}
 /* 單一活動浮層：滑鼠進入整塊提亮，與 +N 彈層的行提亮一致 */
 .ev-tip .ev-line { padding: 5px 8px; }
 .ev-tip:hover { background: var(--hover-strong-3); }
@@ -2107,16 +2124,27 @@ textarea { min-height: 72px; }
 
 /* ===== 兩類浮層：預設底色、邊框、陰影完全一致 ===== */
 .ev-tip,
+.ev-more,
 .more-pop {
   background: var(--line-strong-2);
   border: 1px solid var(--line-strong-6);
   box-shadow: 0 6px 20px var(--shadow-1);
+}
+.ev-tip {
+  box-shadow: inset 2px 0 0 var(--c, var(--accent)), 0 6px 20px var(--shadow-1);
 }
 /* ===== hover 反饋一致：整行與地點都用同一底色 ===== */
 .more-row:hover { background: var(--hover-strong-3); }
 .ev-line-loc {
   padding: 1px 4px;
   margin-left: -4px;
+  max-width: calc(15em + 15px);
+}
+.ev-line-loc-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ev-line-loc:hover {
   color: var(--accent-light-2);
@@ -2130,7 +2158,7 @@ textarea { min-height: 72px; }
   z-index: 3;
   width: calc(100% * var(--span, 1) + (100% + 8px) * (var(--span, 1) - 1));
   min-width: calc(100% * var(--span, 1));
-  border-right: 1px solid var(--c, var(--accent));
+  border-right: none;
 }
 .ev.span-ev .n {
   overflow: hidden;
@@ -2425,8 +2453,7 @@ select,
   cursor: pointer;
   z-index: 4;
 }
-.more:hover { color: var(--on-accent); background: var(--more-hover); }
-
+.more:hover { color: var(--text-strong); background: var(--hover-strong-3); }
 
 /* ===== 環境偵測頁：兩欄按列對齊、區塊間距一致 ===== */
 .modal.settings .set-cols { column-gap: 26px; }
