@@ -14,6 +14,7 @@
       <div class="tb-left">
         <button class="icon-btn" id="btn-today" data-icon="undo" data-tip="回到今天"></button>
         <button class="icon-btn" id="btn-prev" data-icon="chevron-left" data-tip="上一頁"></button>
+        <button class="icon-btn" id="btn-refresh" data-icon="refresh" data-tip="重新整理（向 Google 拉取最新行程）"></button>
         <button class="icon-btn" id="btn-next" data-icon="chevron-right" data-tip="下一頁"></button>
         <button class="title-btn" id="month-label">—</button>
       </div>
@@ -26,7 +27,6 @@
         </div>
         <button class="icon-btn" id="btn-add" data-icon="plus" data-tip="新增行程"></button>
         <button class="icon-btn" id="btn-clip" data-icon="clipboard" data-tip="從剪貼簿匯入（Ctrl+V）"></button>
-        <button class="icon-btn" id="btn-refresh" data-icon="refresh" data-tip="重新整理（向 Google 拉取最新行程）"></button>
         <span class="tb-sep"></span>
         <button class="icon-btn" id="btn-mode" data-icon="calendar" data-tip="切換月／週檢視"></button>
         <button class="icon-btn" id="btn-weektop" data-icon="rowtop" data-tip="將本週放在首行"></button>
@@ -77,6 +77,7 @@
 
   <div id="modal-root"></div>
 
+  <script src="shared/hotkey-policy.js"></script>
   <script src="renderer/icons.js"></script>
   <script src="renderer/locales/zh-TW.js"></script>
   <script src="renderer/locales/en.js"></script>

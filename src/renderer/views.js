@@ -149,6 +149,7 @@ window.CW.views = (function () {
       e.dataTransfer.setData('text/plain', JSON.stringify({
         id: ev.id,
         key: ev.key || '',
+        color: colorOfEvent(ev),
         calendarId: ev.calendarId || '',
         accountId: ev.accountId || '',
         sourceType: ev.sourceType || '',
@@ -212,10 +213,16 @@ window.CW.views = (function () {
     return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(loc);
   }
 
+  /* 事件色回退鏈：事件色 -> 行事曆母體色 -> 預設藍 */
+  function colorOfEvent(ev) {
+    return ev.color || ev.calendarColor || '#6ea8f0';
+  }
+
   /* 懸停浮層與 +N 彈層共用同一套行結構，避免兩邊排版分叉 */
   function eventLineEl(ev) {
     const line = document.createElement('div');
     line.className = 'ev-line';
+    line.style.setProperty('--c', colorOfEvent(ev));
 
     const timeCol = document.createElement('div');
     timeCol.className = 'ev-line-time';
@@ -245,7 +252,10 @@ window.CW.views = (function () {
       pin.className = 'ev-line-pin';
       pin.innerHTML = '<svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 1 0-13 0C5.5 15.4 12 21 12 21z"/><circle cx="12" cy="10" r="2.4"/></svg>';
       loc.appendChild(pin);
-      loc.appendChild(document.createTextNode(ev.location));
+      const locText = document.createElement('span');
+      locText.className = 'ev-line-loc-text';
+      locText.textContent = ev.location;
+      loc.appendChild(locText);
       loc.addEventListener('click', (e2) => {
         e2.stopPropagation();
         window.api.openExternal(mapUrl(ev.location));
@@ -270,6 +280,7 @@ window.CW.views = (function () {
     hideTip();
     tipEl = document.createElement('div');
     tipEl.className = 'ev-tip';
+    tipEl.style.setProperty('--c', colorOfEvent(ev));
     tipEl.appendChild(eventLineEl(ev));
 
     document.body.appendChild(tipEl);
@@ -308,11 +319,11 @@ window.CW.views = (function () {
   function eventEl(ev, settings, handlers, dim, spanInfo) {
     const el = document.createElement('div');
     const span = spanInfo || eventSpan(ev);
-    el.className = 'ev' + (ev.allDay ? ' allDay' : '') + (span && span.multi ? ' span-ev' : '') + (dim ? ' dim' : '');
+    el.className = 'ev' + (ev.allDay ? ' allDay' : '') + (dim ? ' dim' : '');
     el.draggable = ev.sourceType !== 'ics';
     el.dataset.id = ev.id;
     el.dataset.cal = ev.calendarId;
-    el.style.setProperty('--c', ev.color || '#6ea8f0');
+    el.style.setProperty('--c', colorOfEvent(ev));
 
     const tip = [];
     tip.push(ev.title);
@@ -325,10 +336,6 @@ window.CW.views = (function () {
     if (ev.location) tip.push(ev.location);
     if (ev.recurringEventId) tip.push('（重複行程）');
     const tipText = tip.join('　·　');
-
-    const bar = document.createElement('span');
-    bar.className = 'bar';
-    el.appendChild(bar);
 
     if (settings.view.showTime && !ev.allDay) {
       const s = DU.toDate(ev.start, false);
@@ -426,56 +433,17 @@ window.CW.views = (function () {
     closeMorePopover();
 
     const pop = document.createElement('div');
-    pop.className = 'popover more-pop';
+    pop.className = 'popover ev-more';
 
     const body = document.createElement('div');
-    body.className = 'pop-body more-body';
+    body.className = 'pop-body ev-more-list';
     list.forEach((ev) => {
       const row = document.createElement('div');
-      row.className = 'more-row';
+      row.className = 'ev-more-line';
       row.setAttribute('role', 'button');
-
-      const grid = document.createElement('div');
-      grid.className = 'tip-grid';
-
-      const t = document.createElement('div');
-      t.className = 'tip-time';
-      if (ev.allDay) {
-        t.textContent = T.sectionAllday;
-      } else {
-        const s = DU.toDate(ev.start, false);
-        const e = DU.toDate(ev.end, false);
-        t.textContent = s ? (e ? `${DU.hm(s)}–${DU.hm(e)}` : DU.hm(s)) : T.sectionAllday;
-      }
-
-      const cell = document.createElement('div');
-      cell.className = 'tip-body';
-
-      const n = document.createElement('div');
-      n.className = 'tip-title';
-      n.textContent = ev.title;
-      cell.appendChild(n);
-
-      if (ev.location) {
-        const loc = document.createElement('button');
-        loc.type = 'button';
-        loc.className = 'tip-loc';
-        loc.title = `在地圖中開啟：${ev.location}`;
-        const pin = document.createElement('span');
-        pin.className = 'tip-pin';
-        pin.innerHTML = '<svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 1 0-13 0C5.5 15.4 12 21 12 21z"/><circle cx="12" cy="10" r="2.4"/></svg>';
-        loc.appendChild(pin);
-        loc.appendChild(document.createTextNode(ev.location));
-        loc.addEventListener('click', (e2) => {
-          e2.stopPropagation();
-          window.api.openExternal(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.location)}`);
-        });
-        cell.appendChild(loc);
-      }
-
-      grid.append(t, cell);
-      row.appendChild(grid);
-
+      /* +N 彈層與懸停浮層共用同一行結構，每行各自帶行事曆色條 */
+      row.style.setProperty('--c', colorOfEvent(ev));
+      row.appendChild(eventLineEl(ev));
       row.addEventListener('click', () => {
         closeMorePopover();
         handlers.onEventClick(ev);
@@ -542,33 +510,21 @@ window.CW.views = (function () {
       return timeOf(a) - timeOf(b);
     });
 
-    const shown = filtered.filter((ev) => {
-      const sp = eventSpan(ev);
-      if (!sp || !sp.multi || !dayKey || !days) return true;
-      const startKey = DU.ymd(sp.start);
-      /* 視圖內的跨日行程只在起始日繪製一次；起始日不在本視圖時保留，避免整條消失。 */
-      return days.some((d) => DU.ymd(d) === startKey) ? startKey === dayKey : true;
-    }).slice(0, limit);
+    const shown = filtered.slice(0, limit);
     for (const ev of shown) {
       const sp = eventSpan(ev);
       const el = eventEl(ev, settings, handlers, dim, sp);
-      if (sp && sp.multi && dayKey && days) {
-        const startIdx = days.findIndex((d) => DU.ymd(d) === DU.ymd(sp.start));
-        if (startIdx >= 0) {
-          el.style.setProperty('--span', String(Math.min(sp.span, days.length - startIdx)));
-          el.dataset.spanStart = dayKey;
-          el.dataset.spanEnd = DU.ymd(sp.end);
-        }
-      }
       box.appendChild(el);
     }
     if (filtered.length > shown.length) {
+      /* 只顯示剩餘數量；氣泡內不再加任何圓點 */
+      const hidden = filtered.slice(shown.length);
       const more = document.createElement('div');
       more.className = 'more';
-      more.textContent = `+${filtered.length - shown.length}`;
+      more.textContent = `+${hidden.length}`;
       const open = () => {
         cancelMoreClose();
-        showMorePopover(more, filtered.slice(shown.length), handlers);
+        showMorePopover(more, hidden, handlers);
       };
       more.addEventListener('mouseenter', open);
       more.addEventListener('click', (e) => { e.stopPropagation(); open(); });
