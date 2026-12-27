@@ -281,7 +281,7 @@ function collectMissingBackupKeys(data) {
   if (isPlainObject(data.google)) {
     if (!Object.prototype.hasOwnProperty.call(data.google, 'clientId')) missing.push('google.clientId');
     const secret = data.google.clientSecret;
-    /* 加密封存对象也是有效密钥，避免解密成功却被误报为缺键 */
+    /* 加密封存物件也是有效金鑰，避免解密成功卻被誤報為缺鍵 */
     const hasSecret = (typeof secret === 'string' && Boolean(secret.trim()))
       || (isPlainObject(secret) && Boolean(decryptBackupSecret(secret)));
     if (!hasSecret) missing.push('google.clientSecret');
