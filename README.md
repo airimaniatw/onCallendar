@@ -141,6 +141,14 @@ Release 提供兩種包，依需求選一種即可：
 * 系統匣圖示於部分 Windows 環境仍可能受通知區域快取影響而進入收藏區；備份存檔時的原生覆蓋確認框屬 OS 層限制，無法套用應用程式主題。
 * 含 `Client Secret` 的備份採跨機 `AES-256-GCM` 封存以防隨手檢視，但不等同高強度密鑰管理，仍應妥善保存。
 
+
+### 已知問題與排除方法
+
+- **現象**：啟動時若遇到 Google OAuth 憑證過期或被撤銷，主畫面可能渲染失敗。
+- **排除**：進入 **設定** 停用 Google 來源或重新授權 Google 帳號（亦可先從備份還原設定後再重新授權）。
+- **修正**：此問題將於後續版本修正。
+
+
 MIT License（[授權條款](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file)）
 
 ---
@@ -278,5 +286,13 @@ Built with Electron plus JavaScript/HTML/CSS (decoupled main process, preload br
 * After unpinning, a short cooldown applies, during which re-triggering via edge or hover may be temporarily ignored.
 * On some Windows setups, the system tray icon may still move into the overflow area due to notification-area caching; native overwrite confirmation dialogs during backup saves are an OS-level limitation and cannot adopt the app theme.
 * Backups that include a `Client Secret` use cross-machine AES-256-GCM packaging to deter casual viewing rather than high-assurance key management, so store them carefully.
+
+
+### Known Issues & Workarounds
+
+- **Symptom**: On startup, if Google OAuth credentials are expired or revoked, the main view may fail to render.
+- **Workaround**: Open **Settings** to disable the Google source or reauthorize your Google account (restoring from a backup first may also help before reauthorizing).
+- **Fix**: This will be addressed in a future release.
+
 
 MIT License ([License](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file))
