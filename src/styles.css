@@ -178,6 +178,20 @@ svg.ico.lg { width: 22px; height: 22px; }
 .icon-btn.on { color: var(--accent); background: var(--icon-active-bg); }
 .icon-btn.danger:hover { background: var(--danger-bg); color: var(--danger); }
 
+.icon-btn:disabled,
+.icon-btn.is-disabled {
+  color: var(--line-strong-2);
+  opacity: 0.4;
+  cursor: default;
+}
+.icon-btn:disabled:hover,
+.icon-btn:disabled:active,
+.icon-btn.is-disabled:hover,
+.icon-btn.is-disabled:active {
+  background: transparent;
+  color: var(--line-strong-2);
+}
+
 .pill-btn {
   -webkit-app-region: no-drag;
   appearance: none;
@@ -341,7 +355,7 @@ svg.ico.lg { width: 22px; height: 22px; }
 }
 .cell.other .daynum { color: var(--weekend-dim); }
 .cell:hover { background-color: var(--hover); }
-.cell.today { background-color: var(--today-bg-default); }
+.cell.today { background-color: transparent; }
 .cell.selected { background-color: var(--sel); }
 .cell.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .cell.drop-target.copy-target { outline-style: dashed; }
@@ -383,10 +397,13 @@ svg.ico.lg { width: 22px; height: 22px; }
 }
 .cell.weekend .daynum { color: var(--weekend); }
 .cell.today .daynum {
-  color: var(--on-accent);
+  color: var(--today-color, var(--on-accent));
   font-weight: 600;
-  background: var(--accent-dim);
-  border-radius: 2px;
+  background: var(--today-bg, var(--today-bg-default));
+  border: 1px solid var(--today-color, var(--today-color-default));
+  border-radius: 4px;
+  min-width: 1.5em;
+  padding: 0 3px;
 }
 
 .events {
@@ -415,14 +432,6 @@ svg.ico.lg { width: 22px; height: 22px; }
   transition: background 0.1s;
 }
 .ev:hover { background: var(--highlight-1); }
-.ev .bar {
-  flex: 0 0 auto;
-  width: 2px;
-  height: 0.86em;
-  border-radius: 1px;
-  background: var(--c, var(--text));
-  opacity: 0.95;
-}
 .ev .t {
   flex: 0 0 auto;
   font-size: 0.84em;
@@ -1426,11 +1435,15 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 .hotkey-row input.rec { border-color: var(--accent-dim); color: var(--accent); }
 
 /* 今日標記顏色可由設定頁覆寫 */
-.cell.today { background-color: var(--today-bg, #2b2b2b); }
-.cell.today .daynum { color: var(--today-color, #5b9dd9); }
+.cell.today { background-color: transparent; }
+.cell.today .daynum {
+  color: var(--today-color, var(--today-color-default, #2f6fb0));
+  background: var(--today-bg, var(--today-bg-default));
+  border-color: var(--today-color, var(--today-color-default, #2f6fb0));
+}
 /* 設定頁補充：今日標記可關閉、字級範例、浮層 hidden 生效 */
 #app.today-off .cell.today { background-color: transparent; }
-#app.today-off .cell.today .daynum { color: inherit; }
+#app.today-off .cell.today .daynum { color: inherit; background: transparent; border-color: transparent; }
 #search-wrap[hidden] { display: none; }
 .popover[hidden] { display: none !important; }
 .font-sample {
@@ -1555,6 +1568,7 @@ textarea { resize: vertical; min-height: 56px; line-height: 1.5; }
 .cal-ro { flex: 0 0 auto; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; }
 
 .cal-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 320px; overflow: auto; }
+.modal.settings .cal-section-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .font-sketch {
   margin-top: 4px;
@@ -1934,7 +1948,6 @@ textarea { min-height: 72px; }
 #app:not(.dim-off) .ev.dim { opacity: 0.45; }
 #app:not(.dim-off) .ev.dim .n { color: var(--muted-2); }
 #app:not(.dim-off) .ev.dim .t { color: var(--muted-2); }
-#app:not(.dim-off) .ev.dim .bar { background: var(--dim-bar); }
 #app.dim-off .ev.dim .n { color: inherit; }
 
 /* ===== 頂欄按鈕統一：不露出系統預設按鈕底色 ===== */
@@ -2064,6 +2077,20 @@ textarea { min-height: 72px; }
 }
 .ev-line-meta { color: var(--muted-2); line-height: 1.5; }
 
+/* ===== +N 彈層：沿用事件條同一套行結構與 hover 反饋 ===== */
+.ev-more { width: 340px; max-height: 340px; padding: 0; }
+.ev-more-list { padding: 0; }
+.ev-more-line {
+  display: block;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line-soft-2);
+  cursor: pointer;
+}
+.ev-more-line:last-child { border-bottom: none; }
+.ev-more-line:hover { background: var(--hover-strong-3); }
+.ev-more-line.dragging { opacity: 0.35; }
+.ev-more-line.copy-drag { outline: 1px dashed var(--accent); outline-offset: -1px; }
+
 /* 兩類浮層字級與行高一致，皆跟隨行程字級 */
 .ev-tip,
 .more-pop {
@@ -2104,14 +2131,6 @@ textarea { min-height: 72px; }
   width: calc(100% * var(--span, 1) + (100% + 8px) * (var(--span, 1) - 1));
   min-width: calc(100% * var(--span, 1));
   border-right: 1px solid var(--c, var(--accent));
-}
-.ev.span-ev .bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  opacity: 1;
 }
 .ev.span-ev .n {
   overflow: hidden;
@@ -4480,4 +4499,43 @@ html[lang] .modal.editor-modal .ed-repeat .rep-line-days > .rep-lbl {
   .modal.confirm-box.scope-box .btn {
     justify-content: center;
   }
+}
+
+/* 熱鍵列：输入框與按鈕防溢位 */
+.hotkey-row { flex-wrap: nowrap; min-width: 0; }
+.hotkey-row input[type="text"] {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hotkey-row input[type="text"]::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hotkey-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hotkey-row input.set-bad { color: var(--danger-2); border-color: var(--danger-2); }
+.hotkey-row input.set-warn { color: var(--warn, #e0a800); border-color: var(--warn, #e0a800); }
+.hint.set-warn { color: var(--warn, #e0a800); }
+.modal.settings .modal-actions .hk-conflict-status {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== OAuth 說明：長句可換行，連結走系統瀏覽器；窄格不撐爆底部按鈕列 ===== */
+.oauth-hint { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.oauth-hint-line { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.oauth-link { color: var(--accent); text-decoration: underline; cursor: pointer; }
+.oauth-actions-row { margin-top: 6px; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .modal.settings .modal-actions { flex-wrap: wrap; }
 }

@@ -828,9 +828,30 @@
     return { days, rows };
   }
 
+  /* 「回到今天」按鈕：平常反灰不可用，顯示頁離開當月或當週時才點亮 */
+  function isViewingToday() {
+    const v = state.settings.view;
+    const today = new Date();
+    if (v.mode === 'week') {
+      const tk = DU.ymd(today);
+      return DU.weekDays(state.cursor, v.weekStartsOn).some((d) => DU.ymd(d) === tk);
+    }
+    return state.cursor.getFullYear() === today.getFullYear()
+      && state.cursor.getMonth() === today.getMonth();
+  }
+
+  function updateTodayBtnState() {
+    if (!els.btnToday) return;
+    const onToday = isViewingToday();
+    els.btnToday.disabled = onToday;
+    els.btnToday.classList.toggle('is-disabled', onToday);
+    els.btnToday.setAttribute('aria-disabled', onToday ? 'true' : 'false');
+  }
+
   function render() {
     const v = state.settings.view;
     const { days, rows } = visibleDays();
+    updateTodayBtnState();
     if (els.btnWeektop) els.btnWeektop.classList.toggle('on', Boolean(state.weekTop));
 
     els.monthLabel.textContent = v.mode === 'week' ? DU.weekTitle(days) : DU.monthTitle(state.cursor);
@@ -1016,7 +1037,22 @@
     if (API.store.sourceType === 'ics') {
       return [{ id: 'ics', key: 'ics', name: T.icsSubscription || 'ICS 訂閱', writable: false }];
     }
-    return base.length ? base : [{ id: 'primary', key: 'primary', name: T.primaryCalendar, writable: true }];
+    const extra = [];
+    if (API.store.localEnabled && API.store.localConfigured) {
+      extra.push({
+        id: 'local', key: 'local',
+        name: localMainName(API.store.localFile) || T.localCalendar,
+        title: API.store.localFile || '',
+        writable: true,
+        local: true
+      });
+    }
+    const visibleIcs = (API.store.icsSources || []).some((src) => src && src.enabled !== false && src.showInGoogle === true);
+    if (visibleIcs) {
+      extra.push({ id: 'ics', key: 'ics', name: T.icsSubscription || 'ICS 訂閱', writable: false, sourceType: 'ics' });
+    }
+    const all = base.concat(extra);
+    return all.length ? all : [{ id: 'primary', key: 'primary', name: T.primaryCalendar, writable: true }];
   }
 
   async function doCreate(result, statusKey = 'created') {
@@ -1891,6 +1927,7 @@
     els.btnPrev.addEventListener('click', () => shift(-1));
     els.btnNext.addEventListener('click', () => shift(1));
     els.btnToday.addEventListener('click', () => {
+      if (els.btnToday.disabled) return;
       state.cursor = new Date();
       state.selectedKey = DU.ymd(new Date());
       state.weekTop = false;
@@ -1969,6 +2006,20 @@
         shift(step > 0 ? 1 : -1);
       }, { passive: false });
     }
+
+    /* 搜尋框自身攔截 Esc：主鍵盤處理器會對 input 提前 return，故必須在此先清理並退還焦點 */
+    els.search.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' && e.key !== 'Esc') return;
+      if (document.querySelector('.modal, .popover, .confirm-mask')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      els.search.value = '';
+      state.searchKw = '';
+      els.searchClear.hidden = true;
+      els.searchPanel.hidden = true;
+      els.searchResults.innerHTML = '';
+      els.search.blur();
+    }, true);
 
     els.search.addEventListener('input', () => {
       state.searchKw = els.search.value;
@@ -2079,6 +2130,8 @@
 
     /* 一般熱鍵：只在日曆視窗取得焦點時生效 */
     window.addEventListener('keydown', (e) => {
+      /* 設定頁錄鍵中：所有按鍵只歸錄鍵器，不觸發視窗下沉或翻頁 */
+      if (document.body.classList.contains('hk-recording')) return;
       /* 設定 modal 開啟時，方向鍵與快捷鍵完全交給設定頁處理 */
       if (isSettingsModalOpen()) return;
       const focused = e.target;
@@ -2092,13 +2145,30 @@
       }
       if (e.key === 'Escape' || e.key === 'Esc') {
         if (document.querySelector('.modal, .popover, .confirm-mask')) return;
-        if (state.settings.appearance.escUnpin === false) return;
-        if (state.settings.alwaysOnTop) {
-          window.api.win.alwaysOnTop(false).then((on) => {
-            state.settings.alwaysOnTop = Boolean(on);
-            applySettings();
-          });
+        /* 搜尋框有焦點、有字或面板展開時，Esc 只清理搜尋，不觸發下沉 */
+        const searchActive = Boolean(els.search) && (
+          document.activeElement === els.search
+          || els.search.value.trim() !== ''
+          || (els.searchPanel && !els.searchPanel.hidden)
+        );
+        if (searchActive) {
+          e.preventDefault();
+          els.search.value = '';
+          state.searchKw = '';
+          els.searchClear.hidden = true;
+          els.searchPanel.hidden = true;
+          els.searchResults.innerHTML = '';
+          /* 焦點交還行事曆，避免下一次按鍵仍落在已收合的搜尋框 */
+          if (els.search) els.search.blur();
+          return;
         }
+        if (state.settings.appearance.escUnpin === false) return;
+        /* 兩段式：第一次掉釘、第二次下沉，冷卻由主進程統一管理 */
+        window.api.win.escUnpin().then((r) => {
+          if (!r) return;
+          state.settings.alwaysOnTop = Boolean(r.pinned);
+          applySettings();
+        });
         return;
       }
       /* 次級視窗（設定、編輯、匯入、確認框、次級選單）開啟時，方向鍵不穿透到背景行事曆 */
@@ -2117,22 +2187,31 @@
         if (els.search) { els.search.focus(); els.search.select(); }
         return;
       }
-      if (matchesAccel(e, local.localBubble)) {
+      if (matchesAccel(e, local.localRaiseOnce)) {
         e.preventDefault();
-        const n = API.store.events.filter((x) => String(x.start).slice(0, 10) === DU.ymd(new Date())).length;
-        setStatus('todayEvents', n);
+        if (window.api.win.raiseOnce) window.api.win.raiseOnce();
+        return;
+      }
+      if (matchesAccel(e, local.localPin)) {
+        e.preventDefault();
+        window.api.win.alwaysOnTop(!state.settings.alwaysOnTop).then(async (on) => {
+          state.settings = await window.api.settings.get();
+          applySettings();
+          if (els.btnPin) els.btnPin.classList.toggle('on', Boolean(on));
+        });
+        return;
       }
     }, true);
   }
 
-  /* 比對鍵盤事件與 Electron accelerator（例如 CommandOrControl+Alt+N） */
+  /* 比對鍵盤事件與 Electron accelerator（例如 Ctrl+Alt+N） */
   function matchesAccel(e, accel) {
     if (!accel || typeof accel !== 'string') return false;
     const parts = accel.split('+').map((x) => x.trim()).filter(Boolean);
     if (!parts.length) return false;
     const rawKey = parts[parts.length - 1];
     const mods = parts.slice(0, -1).map((m) => m.toLowerCase());
-    const needCtrl = mods.includes('commandorcontrol') || mods.includes('control') || mods.includes('ctrl');
+    const needCtrl = mods.includes('control') || mods.includes('ctrl');
     const needAlt = mods.includes('alt');
     const needShift = mods.includes('shift');
     const needMeta = mods.includes('super') || mods.includes('meta');
@@ -2264,7 +2343,6 @@
     els.statusText = $('status-text');
     els.monthLabel = $('month-label');
     els.weekdayRow = $('weekday-row');
-    els.grid = $('grid');
     els.searchPanel = $('search-panel');
     els.searchResults = $('search-results');
     els.searchTitle = $('search-title');
@@ -2272,6 +2350,7 @@
     els.searchRangeLabel = $('search-range-label');
     els.search = $('search');
     els.searchClear = $('search-clear');
+    els.grid = $('grid');
     els.btnPrev = $('btn-prev');
     els.btnNext = $('btn-next');
     els.btnToday = $('btn-today');

@@ -125,7 +125,7 @@ const DEFAULTS = {
   },
   alwaysOnTop: true,          // 視窗是否置頂（桌面元件預設常駐可見，可由托盤或設定切換）
   hotkey: {
-    toggle: 'CommandOrControl+Alt+C',
+    toggle: 'Ctrl+Alt+C',
     raiseOnce: '',
     newEvent: '',
     importClipboard: '',
@@ -133,9 +133,10 @@ const DEFAULTS = {
     search: ''
   },
   hotkeyLocal: {
+    localRaiseOnce: '',
+    localPin: '',
     localNewEvent: '',
     localImportClipboard: '',
-    localBubble: '',
     localSearch: ''
   },
   tray: {
@@ -157,8 +158,8 @@ const DEFAULTS = {
   icsUrl: '',                 // ICS 訂閱網址（相容舊版）
   icsPath: '',                // 本機 .ics 檔案路徑（相容舊版）
   icsSources: [],             // [{ id, label, group, enabled, sourceType, url, path }]
-  local: { dir: '' },         // 本地 .ics 資料夾（local.ics）
-  google: { clientId: '', clientSecret: '' }
+  local: { dir: '', enabled: false },         // 本地 .ics 資料夾（local.ics）
+  google: { clientId: '', clientSecret: '', selectionInitialized: false }
 };
 
 let mainWindow = null;
@@ -223,6 +224,41 @@ function updateAccount(accountId, patch) {
 
 function isPlainObject(v) { return v && typeof v === 'object' && !Array.isArray(v); }
 
+/* 備份 clientSecret 的 AES-256-GCM 對稱封裝：使用固定 salt 衍生金鑰，不綁機器、可跨機解密 */
+const BACKUP_SECRET_ALGO = 'aes-256-gcm';
+const BACKUP_SECRET_KEY = crypto.scryptSync('onCallendar', 'onCallendar.settings.backup.clientSecret.v1', 32);
+
+function formatBackupStamp(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+}
+
+function encryptBackupSecret(plain) {
+  const text = String(plain || '').trim();
+  if (!text) return null;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv(BACKUP_SECRET_ALGO, BACKUP_SECRET_KEY, iv);
+  const ciphertext = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]).toString('base64');
+  return { algo: BACKUP_SECRET_ALGO, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext };
+}
+
+function decryptBackupSecret(wrapped) {
+  if (!isPlainObject(wrapped)) return null;
+  if (String(wrapped.algo || BACKUP_SECRET_ALGO) !== BACKUP_SECRET_ALGO) return null;
+  try {
+    const iv = Buffer.from(String(wrapped.iv || ''), 'base64');
+    const tag = Buffer.from(String(wrapped.tag || ''), 'base64');
+    const data = Buffer.from(String(wrapped.ciphertext || ''), 'base64');
+    if (iv.length !== 12 || tag.length !== 16 || !data.length) return null;
+    const decipher = crypto.createDecipheriv(BACKUP_SECRET_ALGO, BACKUP_SECRET_KEY, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8').trim();
+    return plain || null;
+  } catch {
+    return null;
+  }
+}
+
 function mergeDeep(base, patch) {
   const out = isPlainObject(base) ? { ...base } : {};
   if (!isPlainObject(patch)) return out;
@@ -236,29 +272,48 @@ function mergeDeep(base, patch) {
 
 const SETTINGS_SCHEMA_VERSION = 1;
 
+const BACKUP_EXPECTED_KEYS = ['window', 'view', 'appearance', 'hotkey', 'hotkeyLocal', 'tray', 'local', 'google', 'sourceType', 'icsSources', 'calendars'];
+
+/* 還原預覽用：比對備份檔缺少哪些預期欄位（含金鑰），供畫面提示「部分設定無法套用」 */
+function collectMissingBackupKeys(data) {
+  if (!isPlainObject(data)) return [];
+  const missing = BACKUP_EXPECTED_KEYS.filter((key) => !(key in data));
+  if (isPlainObject(data.google)) {
+    if (!Object.prototype.hasOwnProperty.call(data.google, 'clientId')) missing.push('google.clientId');
+    const secret = data.google.clientSecret;
+    /* 加密封存对象也是有效密钥，避免解密成功却被误报为缺键 */
+    const hasSecret = (typeof secret === 'string' && Boolean(secret.trim()))
+      || (isPlainObject(secret) && Boolean(decryptBackupSecret(secret)));
+    if (!hasSecret) missing.push('google.clientSecret');
+  } else if (!missing.includes('google')) {
+    missing.push('google');
+  }
+  return missing;
+}
+
 function validateSettingsBackup(data) {
   const errors = [];
   const warnings = [];
   if (!isPlainObject(data)) {
-    return { ok: false, errors: ['備份檔根節點必須是物件'], warnings };
+    return { ok: false, errors: [{ code: 'backupRootNotObject' }], warnings };
   }
   const version = data.schemaVersion;
   if (version === undefined) {
-    warnings.push('備份檔沒有 schemaVersion，將以 v1 相容模式讀取');
+    warnings.push({ code: 'backupNoSchemaVersion' });
   } else if (version !== SETTINGS_SCHEMA_VERSION) {
-    errors.push(`不支援的 schemaVersion：${String(version)}（目前支援 ${SETTINGS_SCHEMA_VERSION}）`);
+    errors.push({ code: 'backupUnsupportedSchemaVersion', version: String(version), supported: SETTINGS_SCHEMA_VERSION });
   }
   ['window', 'view', 'appearance', 'hotkey', 'hotkeyLocal', 'tray', 'local', 'google'].forEach((key) => {
-    if (!isPlainObject(data[key])) errors.push(`缺少必填欄位或型別錯誤：${key}`);
+    if (!isPlainObject(data[key])) errors.push({ code: 'backupMissingField', key });
   });
   if (!['google', 'ics', 'local'].includes(data.sourceType)) {
-    errors.push('sourceType 必須是 google、ics 或 local');
+    errors.push({ code: 'backupBadSourceType' });
   }
-  if (!Array.isArray(data.icsSources)) errors.push('icsSources 必須是陣列');
+  if (!Array.isArray(data.icsSources)) errors.push({ code: 'backupBadIcsSources' });
   if (data.calendars !== null && data.calendars !== undefined && !Array.isArray(data.calendars)) {
-    errors.push('calendars 必須是 null 或陣列');
+    errors.push({ code: 'backupBadCalendars' });
   }
-  return { ok: errors.length === 0, errors, warnings };
+  return { ok: errors.length === 0, errors, warnings, missingKeys: collectMissingBackupKeys(data) };
 }
 
 function flattenSettings(value, prefix = '', out = {}) {
@@ -296,7 +351,7 @@ const MAIN_I18N = {
     resetWindowPosition: '重設視窗位置',
     pinCalendar: '釘選行事曆',
     unpinCalendar: '取消釘選行事曆',
-    raiseOnce: '一次性置頂行事曆',
+    raiseOnce: '一次性置頂 / 下沉',
     newEvent: '新增活動',
     importClipboard: '讀取剪貼簿新增活動',
     settings: '設定',
@@ -308,7 +363,7 @@ const MAIN_I18N = {
     resetWindowPosition: 'Reset Window Position',
     pinCalendar: 'Pin Calendar to Top',
     unpinCalendar: 'Unpin Calendar',
-    raiseOnce: 'Raise Calendar Once',
+    raiseOnce: 'Pin once / Sink',
     newEvent: 'New Event',
     importClipboard: 'Import from Clipboard',
     settings: 'Settings',
@@ -576,9 +631,107 @@ function createMainWindow() {
 
 /* 視窗拖到畫面邊緣時自動吸附 */
 let snapGuard = false;
+/* 独立热键注册：以 actionKey 为键，仅操作目标列 */
+/* 熱鍵黑白灰名單與正規化統一由共用策略模組判定，避免字串比對跨檔漂移 */
+const hotkeyPolicy = require('./src/shared/hotkey-policy');
+const activeActionAccels = new Map();
+let activeToggleAccel = '';
+
+/* 清洗既有熱鍵表：走同一套正規化與黑名單剔除，違規列清為空字串 */
+function sanitizeHotkeyMap(map) {
+  return hotkeyPolicy.sanitizeHotkeyMap(map);
+}
+
+/* 收集已確認或被佔用的正規化簽章，供跨列與跨分頁衝突比對 */
+function hotkeyTakenSignatures(exceptKey) {
+  const signatures = [];
+  if (activeToggleAccel && exceptKey !== 'toggle') {
+    signatures.push(hotkeyPolicy.signatureOf(activeToggleAccel));
+  }
+  for (const [key, accel] of activeActionAccels) {
+    if (key === exceptKey || !accel) continue;
+    signatures.push(hotkeyPolicy.signatureOf(accel));
+  }
+  const saved = loadSettings();
+  [saved.hotkey || {}, saved.hotkeyLocal || {}].forEach((map) => {
+    Object.keys(map).forEach((key) => {
+      if (key === exceptKey) return;
+      const accel = map[key];
+      if (typeof accel === 'string' && accel.trim()) {
+        signatures.push(hotkeyPolicy.signatureOf(accel));
+      }
+    });
+  });
+  return signatures;
+}
+
+function registerActionHotkey(actionKey, accel) {
+  const previous = activeActionAccels.get(actionKey) || '';
+  if (activeActionAccels.has(actionKey)) {
+    try { globalShortcut.unregister(previous); } catch { /* 忽略 */ }
+    activeActionAccels.delete(actionKey);
+  }
+  if (!accel) return { ok: true };
+  const verdict = hotkeyPolicy.decide(accel);
+  if (verdict.decision === 'block') return { ok: false, reason: verdict.errorCode };
+  let ok = false;
+  try { ok = globalShortcut.register(accel, () => runTrayAction(actionKey)); } catch { ok = false; }
+  if (!ok) {
+    if (previous) {
+      try {
+        globalShortcut.register(previous, () => runTrayAction(actionKey));
+        activeActionAccels.set(actionKey, previous);
+      } catch { /* 忽略 */ }
+    }
+    return { ok: false, reason: 'ipc_fail' };
+  }
+  activeActionAccels.set(actionKey, accel);
+  return { ok: true };
+}
+/* 顯示／隱藏熱鍵註冊：失敗時回滾舊值並回報 ipc_fail */
+function registerHotkey(accelerator) {
+  const previous = activeToggleAccel;
+  if (activeToggleAccel) {
+    try { globalShortcut.unregister(activeToggleAccel); } catch { /* 忽略 */ }
+    activeToggleAccel = '';
+  }
+  if (!accelerator) return { ok: true };
+  const verdict = hotkeyPolicy.decide(accelerator);
+  if (verdict.decision === 'block') return { ok: false, reason: verdict.errorCode };
+  let ok = false;
+  try { ok = globalShortcut.register(accelerator, toggleMainWindow); } catch { ok = false; }
+  if (!ok) {
+    if (previous) {
+      try {
+        globalShortcut.register(previous, toggleMainWindow);
+        activeToggleAccel = previous;
+      } catch { /* 忽略 */ }
+    }
+    return { ok: false, reason: 'ipc_fail' };
+  }
+  activeToggleAccel = accelerator;
+  return { ok: true };
+}
+function toggleMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) { createMainWindow(); return; }
+  if (mainWindow.isVisible() && mainWindow.isFocused() && mainWindow.isAlwaysOnTop()) {
+    mainWindow.hide();
+  } else {
+    showMainWindow(true);
+  }
+}
+/* 拖曳結束後的短冷卻窗：move 尾包事件可能晚到一次，避免落點被二次吸附拉走 */
+let snapSettleUntil = 0;
+/* Esc 兩段式冷卻：掉釘與下沉共用同一截止時間，避免 hover 立刻把視窗拉回 */
+let escSinkCooldownUntil = 0;
+let escUnpinnedUntil = 0;
+const ESC_COOLDOWN_MS = 900;
 function snapToEdges() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (snapGuard) return;
+  /* 拖曳中或 Esc 冷卻期內不得吸附，避免覆蓋使用者正在拖曳的座標 */
+  if (dragActive || Date.now() < snapSettleUntil
+    || Date.now() < escSinkCooldownUntil || Date.now() < escUnpinnedUntil) return;
   const s = loadSettings();
   if (s.appearance.snapEdge === false) return;
   const b = mainWindow.getBounds();
@@ -745,6 +898,9 @@ function applyWindowState(_reason) {
 function syncMainWindowWorkArea() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+  /* 拖曳中或 Esc 冷卻期內不得改寫座標，避免啟動/切屏校正踩掉拖曳結果 */
+  if (dragActive || Date.now() < snapSettleUntil
+    || Date.now() < escSinkCooldownUntil || Date.now() < escUnpinnedUntil) return;
   const b = mainWindow.getBounds();
   const disp = screen.getDisplayMatching(b);
   const wa = (disp && (disp.workArea || disp.bounds)) || screen.getPrimaryDisplay().workArea;
@@ -844,6 +1000,15 @@ function trayIconPath() {
 function createTray() {
   const s = loadSettings();
   if (!s.tray.enabled) {
+    globalShortcut.unregisterAll();
+    activeToggleAccel = '';
+    activeActionAccels.clear();
+    Object.keys(s.hotkey || {}).forEach((actionKey) => {
+      const acc = s.hotkey[actionKey];
+      if (!acc) return;
+      if (actionKey === 'toggle') registerHotkey(acc);
+      else registerActionHotkey(actionKey, acc);
+    });
     if (tray) { tray.destroy(); tray = null; }
     return;
   }
@@ -892,9 +1057,25 @@ function createTray() {
 /* 托盤動作：顯示並一次性置頂 / 置頂視窗 / 新增事件 / 讀剪貼簿 / 氣泡 / 搜尋 / 設定 / 選單 */
 function runTrayAction(action) {
   switch (action) {
-    case 'raiseOnce': if (tempRaised || loadSettings().alwaysOnTop) { setAlwaysOnTop(false); break; }
-      showMainWindow(true);
+    case 'raiseOnce': {
+      const pinned = Boolean(loadSettings().alwaysOnTop);
+      if (pinned || tempRaised) {
+        /* 下沉：先清掉暫時置頂與邊緣喚醒旗標，再把視窗壓到最下層 */
+        tempRaised = false;
+        clearTimeout(tempRaiseTimer);
+        hoverReveal = false;
+        pointerInside = false;
+        pointerInEdge = false;
+        edgeActive = false;
+        edgeTriggered = false;
+        edgeHoverAt = 0;
+        setAlwaysOnTop(false);
+        if (mainWindow && !mainWindow.isDestroyed()) lowerMainWindow();
+      } else {
+        showMainWindow(true);
+      }
       break;
+    }
     case 'pin':
       showMainWindow(false);
       setAlwaysOnTop(!Boolean(loadSettings().alwaysOnTop));
@@ -1038,10 +1219,13 @@ function setAlwaysOnTop(flag) {
   saveSettings({ alwaysOnTop: Boolean(flag) });
   /* Toolbar pin or tray pin toggle collapses the toolbar popup. */
   collapseBubble('pin-toggle');
-  tempRaised = false;
-  edgeActive = false;
-  clearTimeout(tempRaiseTimer);
-  clearTimeout(edgeRestoreTimer);
+  /* 只有釘選時才重置暫時置頂來源；取消釘選保留 edge/tempRaise，交由狀態機收斂 */
+  if (flag) {
+    tempRaised = false;
+    edgeActive = false;
+    clearTimeout(tempRaiseTimer);
+    clearTimeout(edgeRestoreTimer);
+  }
   applyWindowState('pin-change');
   broadcastPin(Boolean(flag));
   return Boolean(flag);
@@ -1449,24 +1633,6 @@ function animateOpacity(target) {
 /* ==================================================================
  * 全域熱鍵
  * ================================================================== */
-function registerHotkey(accelerator) {
-  globalShortcut.unregisterAll();
-  if (!accelerator) return { ok: true };
-  try {
-    const ok = globalShortcut.register(accelerator, () => {
-      if (!mainWindow) { createMainWindow(); return; }
-      if (mainWindow.isVisible() && mainWindow.isFocused() && mainWindow.isAlwaysOnTop()) {
-        mainWindow.hide();
-      } else {
-        showMainWindow(true);
-      }
-    });
-    return { ok, accelerator };
-  } catch (err) {
-    return { ok: false, error: String(err.message || err) };
-  }
-}
-
 /* ==================================================================
  * Google OAuth
  * ================================================================== */
@@ -1818,7 +1984,23 @@ function googleEventBody(body) {
   return next;
 }
 
-function normalizeEvent(raw, calendarId, color, accountId) {
+/* 本機覆寫色：與 Google 遠端 colorId 分開存放，重讀／同步不得覆蓋 */
+function localColorOf(calendarId, eventId) {
+  const s = loadSettings();
+  const map = s.eventColorOverrides && typeof s.eventColorOverrides === 'object' ? s.eventColorOverrides : {};
+  const value = map[calendarId + '::' + eventId];
+  return isValidHexColor(value) ? String(value).trim().toUpperCase() : '';
+}
+
+function rememberLocalColor(calendarId, eventId, hex) {
+  if (!eventId || !isValidHexColor(hex)) return;
+  const s = loadSettings();
+  const map = s.eventColorOverrides && typeof s.eventColorOverrides === 'object' ? { ...s.eventColorOverrides } : {};
+  map[calendarId + '::' + eventId] = String(hex).trim().toUpperCase();
+  saveSettings({ eventColorOverrides: map });
+}
+
+function normalizeEvent(raw, calendarId, color, accountId, localColor) {
   const start = raw.start || {};
   const end = raw.end || {};
   return {
@@ -1832,7 +2014,8 @@ function normalizeEvent(raw, calendarId, color, accountId) {
     allDay: Boolean(start.date),
     start: start.dateTime || start.date,
     end: end.dateTime || end.date,
-    color: googleColorHex(raw.colorId) || color || '#6ea8f0',
+    remoteColor: googleColorHex(raw.colorId),
+    color: localColor || googleColorHex(raw.colorId) || color || '#6ea8f0',
     status: raw.status || 'confirmed',
     sourceType: 'google',
     recurringEventId: raw.recurringEventId || null,
@@ -1846,7 +2029,11 @@ function normalizeEvent(raw, calendarId, color, accountId) {
 async function fetchCalendars() {
   const accounts = readAccounts();
   const s = loadSettings();
-  const picked = Array.isArray(s.google.selectedCalendars) ? s.google.selectedCalendars : null;
+  const rawPicked = Array.isArray(s.google.selectedCalendars) ? s.google.selectedCalendars : null;
+  const pickedKeys = rawPicked || [];
+  const initialized = Boolean(s.google && s.google.selectionInitialized);
+  /* 已储存的空阵列代表使用者主动取消全部；其余情况若没有任何有效记录则视为未初始化。 */
+  const clearedAll = initialized && pickedKeys.length === 0;
   const out = [];
   const errors = [];
   for (const acc of accounts) {
@@ -1864,17 +2051,26 @@ async function fetchCalendars() {
           color: customCalendarColor(key) || (isValidHexColor(c.backgroundColor) ? String(c.backgroundColor).trim() : defaultCalendarColor()),
           primary: Boolean(c.primary),
           writable: c.accessRole === 'owner' || c.accessRole === 'writer',
-          selected: picked === null ? true : picked.includes(key)
+          selected: false
         });
       });
     } catch (e) {
       errors.push(String(e.message || e));
     }
   }
+  const existing = new Set(out.map((c) => c.key));
+  const anyValidPicked = pickedKeys.some((k) => existing.has(k));
+  /* 账号重新连线后 id 可能变更，旧 key 全部失效时视为没有明确勾选纪录，预设全选。 */
+  const resetSelection = initialized && pickedKeys.length > 0 && !anyValidPicked;
+  out.forEach((c) => {
+    if (clearedAll) c.selected = false;
+    else if (!initialized || resetSelection) c.selected = true;
+    else c.selected = pickedKeys.includes(c.key);
+  });
   calendarCache = out;
-  /* 首次連線沒有勾選紀錄時，將目前抓到的日曆寫入預設全選狀態。 */
-  if (picked === null && out.length) {
-    saveSettings({ google: { selectedCalendars: out.map((c) => c.key) } });
+  /* 首次连线或旧记录全部失效时，将目前抓到的日历写回预设全选状态。 */
+  if ((!initialized || resetSelection) && out.length) {
+    saveSettings({ google: { selectedCalendars: out.filter((c) => c.selected).map((c) => c.key), selectionInitialized: true } });
   }
   if (!out.length && errors.length) throw new Error(errors[0]);
   return calendarCache;
@@ -2174,7 +2370,8 @@ function normalizeIcsSources(s, allowLegacy = true) {
       label: String(src.label || '').trim(),
       group: String(src.group || '預設').trim() || '預設',
       enabled: src.enabled !== false,
-      color: String(src.color || '').trim(),
+      showInGoogle: src.showInGoogle === true,
+      color: isValidHexColor(src.color) ? String(src.color).trim().toUpperCase() : (() => { const cid = String(src.id || `ics-${idx + 1}`); return String(customCalendarColor('ics:' + cid) || '').trim(); })(),
       sourceType,
       url: sourceType === 'url' ? url : '',
       path: sourceType === 'file' ? file : ''
@@ -2183,6 +2380,8 @@ function normalizeIcsSources(s, allowLegacy = true) {
     if (hit) {
       if (!hit.label && item.label) hit.label = item.label;
       hit.enabled = hit.enabled || item.enabled;
+      hit.showInGoogle = hit.showInGoogle || item.showInGoogle;
+      if (!hit.color && item.color) hit.color = item.color;
       return;
     }
     seen.set(key, item);
@@ -2276,6 +2475,7 @@ ipcMain.handle('settings:save', (_e, patch) => {
     delete cleanPatch.google.clientSecret;
   }
   const next = saveSettings(cleanPatch);
+  if (cleanPatch.hotkey && cleanPatch.hotkey.toggle !== undefined) registerHotkey(next.hotkey.toggle);
   if (cleanPatch.appearance && Object.prototype.hasOwnProperty.call(cleanPatch.appearance, 'locale')) {
     setMainLocale(next.appearance && next.appearance.locale);
     if (tray && !tray.isDestroyed()) tray.setToolTip(mainT('appName'));
@@ -2286,7 +2486,6 @@ ipcMain.handle('settings:save', (_e, patch) => {
   if (cleanPatch.appearance && Object.prototype.hasOwnProperty.call(cleanPatch.appearance, 'theme')) {
     applyTheme(next.appearance && next.appearance.theme);
   }
-  if (cleanPatch.hotkey && cleanPatch.hotkey.toggle !== undefined) registerHotkey(next.hotkey.toggle);
   if (cleanPatch.tray) createTray();
   if (cleanPatch.appearance && cleanPatch.appearance.locked !== undefined && mainWindow) {
     mainWindow.setResizable(!next.appearance.locked);
@@ -2301,13 +2500,6 @@ function dialogParentWindow(event) {
   if (senderWindow && !senderWindow.isDestroyed()) return senderWindow;
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
   return null;
-}
-
-/* Native dialogs use one app title and stay attached to the invoking window. */
-function showAppMessageBox(event, options) {
-  const parent = dialogParentWindow(event);
-  const opts = Object.assign({ title: APP_DIALOG_TITLE, noLink: true }, options);
-  return parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts);
 }
 
 /* Auto-start uses the current-user login item; prefer the bundled onCallendar.vbs. */
@@ -2357,44 +2549,25 @@ function setAutoStartState(enabled) {
 }
 
 
-ipcMain.handle('dialog:confirm', async (event, payload = {}) => {
+ipcMain.handle('settings:exportFile', async (event, payload) => {
   const opts = isPlainObject(payload) ? payload : {};
-  const message = typeof opts.message === 'string' ? opts.message : '';
-  if (!message) return { ok: false, canceled: true };
-  const okText = typeof opts.okText === 'string' && opts.okText ? opts.okText : '確定';
-  const cancelText = typeof opts.cancelText === 'string' && opts.cancelText ? opts.cancelText : '取消';
-  const result = await showAppMessageBox(event, {
-    type: 'question',
-    buttons: [cancelText, okText],
-    defaultId: 1,
-    cancelId: 0,
-    message
-  });
-  return { ok: result.response === 1 };
-});
-
-ipcMain.handle('dialog:alert', async (event, payload = {}) => {
-  const opts = isPlainObject(payload) ? payload : {};
-  const message = typeof opts.message === 'string' ? opts.message : '';
-  if (!message) return { ok: false };
-  const okText = typeof opts.okText === 'string' && opts.okText ? opts.okText : '確定';
-  await showAppMessageBox(event, {
-    type: 'info',
-    buttons: [okText],
-    defaultId: 0,
-    cancelId: 0,
-    message
-  });
-  return { ok: true };
-});
-
-ipcMain.handle('settings:exportFile', async (event) => {
   const s = loadSettings();
-  if (s.google) s.google.clientSecret = '';
+  if (s.google) {
+    if (opts.includeClientSecret === true) {
+      const secret = resolveGoogleClientSecret(s);
+      const sealed = encryptBackupSecret(secret);
+      if (sealed) s.google.clientSecret = sealed;
+      else delete s.google.clientSecret;
+    } else {
+      delete s.google.clientSecret;
+    }
+  }
   const options = {
     title: APP_DIALOG_TITLE,
-    message: '備份會包含 OAuth Client ID 與 ICS 來源網址（可能含私密網址），不含 OAuth 用戶端密碼或存取權杖；請勿分享。',
-    defaultPath: `onCallendar-settings-${new Date().toISOString().slice(0, 10)}.json`,
+    message: typeof opts.message === 'string' && opts.message
+      ? opts.message
+      : 'The backup includes the OAuth client ID and ICS source URLs (which may contain private links). Whether to include the Client Secret is chosen in-app and sealed with AES-256-GCM. After you pick a path, the Windows native overwrite confirmation is an OS-level dialog and cannot use the app theme. Do not share the backup.',
+    defaultPath: `onCallendar-settings-${formatBackupStamp(new Date())}.json`,
     filters: [{ name: 'JSON', extensions: ['json'] }]
   };
   const parent = dialogParentWindow(event);
@@ -2426,16 +2599,27 @@ ipcMain.handle('settings:importFile', async (event, payload) => {
     const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     const check = validateSettingsBackup(data);
     if (!check.ok) {
-      return { ok: false, error: check.errors.join('；'), errors: check.errors, warnings: check.warnings };
+      return { ok: false, error: check.errors.map((e) => (e && e.code) || String(e)).join('; '), errors: check.errors, warnings: check.warnings };
     }
+    const missingKeys = collectMissingBackupKeys(data);
     const incoming = { ...data };
     delete incoming.schemaVersion;
-    if (incoming.google && typeof incoming.google === 'object') delete incoming.google.clientSecret;
+    /* clientSecret 與 clientId 分開處理：僅解密成功的封存值才寫回，其餘保留現有值並回報未套用 */
+    if (isPlainObject(incoming.google)) {
+      const secret = incoming.google.clientSecret;
+      const plain = isPlainObject(secret) ? decryptBackupSecret(secret) : null;
+      if (typeof secret === 'string' && secret.trim()) incoming.google.clientSecret = secret.trim();
+      else if (plain) incoming.google.clientSecret = plain;
+      else if (!missingKeys.includes('google.clientSecret')) missingKeys.push('google.clientSecret');
+      delete incoming.google.clientSecretEncrypted;
+    }
+    if (incoming.hotkey) incoming.hotkey = sanitizeHotkeyMap(incoming.hotkey);
+    if (incoming.hotkeyLocal) incoming.hotkeyLocal = sanitizeHotkeyMap(incoming.hotkeyLocal);
     const current = loadSettings();
     const next = mergeDeep(current, incoming);
     const summary = diffSettings(current, next);
     if (!opts.apply) {
-      return { ok: true, dryRun: true, path: filePath, summary, warnings: check.warnings };
+      return { ok: true, dryRun: true, path: filePath, summary, warnings: check.warnings, missingKeys };
     }
     const saved = saveSettings(incoming);
     if (saved.google) saved.google.clientSecret = '';
@@ -2446,10 +2630,8 @@ ipcMain.handle('settings:importFile', async (event, payload) => {
       mainWindow.setMovable(!saved.appearance.locked);
     }
     broadcastPin(Boolean(saved.alwaysOnTop));
-    registerHotkey(saved.hotkey.toggle);
-    if (tray) { tray.destroy(); tray = null; }
     createTray();
-    return { ok: true, settings: saved, summary, warnings: check.warnings };
+    return { ok: true, settings: saved, summary, warnings: check.warnings, missingKeys };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -2486,6 +2668,7 @@ ipcMain.handle('auth:status', () => {
     icsSources: normalizeIcsSources(s),
     icsConfigured: normalizeIcsSources(s).some((src) => src.enabled !== false),
     localDir: String((s.local || {}).dir || '').trim(),
+    localEnabled: Boolean((s.local || {}).enabled),
     localConfigured: Boolean(String((s.local || {}).dir || '').trim() && fs.existsSync(path.join(String((s.local || {}).dir || '').trim(), 'local.ics')))
   };
 });
@@ -2500,12 +2683,11 @@ ipcMain.handle('auth:setClientId', (_e, payload = {}) => {
   const s = loadSettings();
   const nextGoogle = { ...(s.google || {}), clientId };
   if (payload.clientSecret !== undefined) {
-    const clientSecret = String(payload.clientSecret || '').trim();
-    if (clientSecret) nextGoogle.clientSecret = clientSecret;
-    else delete nextGoogle.clientSecret;
+    /* 非空即落盘；清空输入框则以空字符串覆盖，维持“空值等同未设置”的既有规则 */
+    nextGoogle.clientSecret = String(payload.clientSecret || '').trim();
   }
   saveSettings({ google: nextGoogle });
-  return { ok: true, hasClientId: Boolean(clientId), hasSecret: Boolean(nextGoogle.clientSecret) };
+  return { ok: true, hasClientId: Boolean(clientId), hasSecret: Boolean(resolveGoogleClientSecret(loadSettings())) };
 });
 
 ipcMain.handle('auth:connect', async () => {
@@ -2567,7 +2749,8 @@ ipcMain.handle('gcal:calendars', () => fetchCalendars());
 
 ipcMain.handle('gcal:selectCalendars', (_e, keys) => {
   const list = Array.isArray(keys) ? keys : [];
-  saveSettings({ google: { selectedCalendars: list } });
+  /* 使用者手动勾选/取消后即建立明确记录，后续不再套用「预设全选」 */
+  saveSettings({ google: { selectedCalendars: list, selectionInitialized: true } });
   /* 立即同步記憶體快取，避免取消全部勾選後仍以舊 selected 狀態渲染 */
   calendarCache.forEach((c) => {
     c.selected = list.includes(c.key || c.id);
@@ -2624,7 +2807,7 @@ function resolveTarget(calendarId, accountId) {
 ipcMain.handle('gcal:event:get', async (_e, { calendarId, eventId, accountId }) => {
   const t = resolveTarget(calendarId, accountId);
   const raw = await gfetch(`/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}`, {}, t.accountId);
-  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId, localColorOf(t.calId, raw.id));
 });
 
 ipcMain.handle('gcal:event:create', async (_e, { calendarId, event, accountId }) => {
@@ -2633,7 +2816,8 @@ ipcMain.handle('gcal:event:create', async (_e, { calendarId, event, accountId })
     method: 'POST',
     body: JSON.stringify(googleEventBody(event))
   }, t.accountId);
-  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+  rememberLocalColor(t.calId, raw.id, event && event.color);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId, localColorOf(t.calId, raw.id));
 });
 
 ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, accountId }) => {
@@ -2642,7 +2826,8 @@ ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, acc
     method: 'PATCH',
     body: JSON.stringify(googleEventBody(patch))
   }, t.accountId);
-  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId);
+  rememberLocalColor(t.calId, raw.id, patch && patch.color);
+  return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId, localColorOf(t.calId, raw.id));
 });
 
 ipcMain.handle('calendar:pick-ics', async (event) => {
@@ -3494,12 +3679,44 @@ ipcMain.handle('win:setBounds', (_e, { x, y, width, height }) => {
     width: Math.max(480, Math.round(width || cur.width)),
     height: Math.max(320, Math.round(height || cur.height))
   };
-  mainWindow.setBounds(next);
-  return next;
+  const disp = screen.getDisplayMatching(next);
+  const workArea = (disp && (disp.workArea || disp.bounds)) || screen.getPrimaryDisplay().workArea;
+  const clamped = workArea ? clampBoundsToWorkArea(next, workArea) : next;
+  mainWindow.setBounds(clamped);
+  return clamped;
 });
 ipcMain.handle('win:getBounds', () => (mainWindow ? mainWindow.getBounds() : null));
 ipcMain.handle('win:alwaysOnTop', (_e, flag) => setAlwaysOnTop(flag));
+/* 一般熱鍵（僅在行事曆取得焦點時生效）觸發一次性置頂／下沉 */
+ipcMain.handle('win:raise-once', () => {
+  runTrayAction('raiseOnce');
+  return true;
+});
 /* Esc 兩段式：第一次掉釘、第二次下沉 */
+/* Esc 兩段式：釘選中先掉釘，未釘選則下沉；兩段都寫入同一冷卻變數 */
+function handleEscUnpin() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { stage: 'none' };
+  if (loadSettings().alwaysOnTop) {
+    setAlwaysOnTop(false);
+    escUnpinnedUntil = Date.now() + ESC_COOLDOWN_MS;
+    escSinkCooldownUntil = escUnpinnedUntil;
+    return { stage: 'unpinned', pinned: false };
+  }
+  lowerMainWindow();
+  escSinkCooldownUntil = Date.now() + ESC_COOLDOWN_MS;
+  /* 下沉後清掉 hover／邊緣喚醒旗標，否則下一次滑到邊緣會被舊狀態擋住 */
+  hoverReveal = false;
+  pointerInside = false;
+  pointerInEdge = false;
+  edgeActive = false;
+  edgeTriggered = false;
+  edgeHoverAt = 0;
+  tempRaised = false;
+  clearTimeout(tempRaiseTimer);
+  clearTimeout(edgeRestoreTimer);
+  setEdgeCue(false);
+  return { stage: 'lowered', pinned: false };
+}
 ipcMain.handle('win:esc-unpin', () => handleEscUnpin());
 /* 渲染端同步目前 Ctrl/Alt 狀態，供主進程邊緣輪詢使用 */
 ipcMain.on('win:modifiers', (_e, mods) => {
@@ -3514,6 +3731,10 @@ ipcMain.on('win:dragging', (_e, on) => {
     setEdgeCue(false);
     pointerInEdge = false;
     edgeHoverAt = 0;
+  }
+  else {
+    /* 放開滑鼠後 250ms 內不吸附，讓 move 尾包事件不再改寫落點 */
+    snapSettleUntil = Date.now() + 250;
   }
 });
 ipcMain.handle('win:displays', () => screen.getAllDisplays().map((d) => ({
@@ -3639,31 +3860,61 @@ ipcMain.handle('tray:setBehavior', (_e, payload) => {
     patch.tray.behaviors = payload.behaviors;
   }
   const next = saveSettings(patch);
-  if (tray) { tray.destroy(); tray = null; }
   createTray();
   return next.tray;
 });
 
-/* 多組熱鍵：key 直接對應托盤動作名 */
+/* 单列热键：仅注册或解除目标 actionKey，确认成功后才写盘返回 */
+/* 單列熱鍵：僅變更目標 actionKey，衝突與名單判定走共用策略模組 */
+ipcMain.handle('hotkey:setOne', (_e, payload) => {
+  const key = payload && payload.actionKey;
+  if (!key || typeof key !== 'string') return { ok: false, reason: 'invalid' };
+  const rawAccel = payload && typeof payload.accel === 'string' ? payload.accel : '';
+  const scope = payload && payload.scope === 'local' ? 'local' : 'global';
+  if (!rawAccel.trim()) {
+    const cleared = key === 'toggle' ? registerHotkey('') : registerActionHotkey(key, '');
+    if (!cleared.ok) return cleared;
+    saveSettings({ [scope === 'local' ? 'hotkeyLocal' : 'hotkey']: { [key]: '' } });
+    return { ok: true, accel: '', scope };
+  }
+  const verdict = hotkeyPolicy.decide(rawAccel, {
+    taken: hotkeyTakenSignatures(key),
+    overrideWarning: payload && payload.overrideWarning === true
+  });
+  if (verdict.decision === 'block') {
+    return { ok: false, reason: verdict.errorCode, requiresConfirm: false };
+  }
+  if (verdict.decision === 'warn') {
+    return { ok: false, reason: 'graylisted', requiresConfirm: true };
+  }
+  const accel = verdict.accel;
+  if (scope === 'local') {
+    saveSettings({ hotkeyLocal: { [key]: accel } });
+    return { ok: true, accel, scope };
+  }
+  const result = key === 'toggle' ? registerHotkey(accel) : registerActionHotkey(key, accel);
+  if (!result.ok) return result;
+  saveSettings({ hotkey: { [key]: accel } });
+  return { ok: true, accel, scope };
+});
+
 ipcMain.handle('hotkey:setAll', (_e, map) => {
+  const clean = sanitizeHotkeyMap(map);
+  const saved = saveSettings({ hotkey: clean });
   globalShortcut.unregisterAll();
+  activeToggleAccel = '';
+  activeActionAccels.clear();
   const failed = [];
-  Object.keys(map || {}).forEach((key) => {
-    const acc = map[key];
+  Object.keys(saved.hotkey || {}).forEach((actionKey) => {
+    const acc = saved.hotkey[actionKey];
     if (!acc) return;
-    try {
-      const ok = globalShortcut.register(acc, () => runTrayAction(key));
-      if (!ok) failed.push(acc);
-    } catch {
-      failed.push(acc);
-    }
+    const r = actionKey === 'toggle' ? registerHotkey(acc) : registerActionHotkey(actionKey, acc);
+    if (!r.ok) failed.push({ key: actionKey, reason: r.reason });
   });
   return { ok: failed.length === 0, failed };
 });
 
-ipcMain.handle('hotkey:set', (_e, accelerator) => {
-  return registerHotkey(accelerator);
-});
+ipcMain.handle('hotkey:set', (_e, accelerator) => registerHotkey(accelerator));
 
 ipcMain.on('bubble:open-main', (_e, payload) => {
   showMainWindow(true);
@@ -3727,6 +3978,8 @@ ipcMain.on('bubble:edit', (_e, payload) => {
   if (mainWindow) mainWindow.webContents.send('open-editor', payload);
 });
 ipcMain.on('bubble:hide', () => hideBubble('renderer-hide'));
+
+/* 一般熱鍵：顯示／隱藏今日行程氣泡 */
 ipcMain.on('bubble:keep', () => {
   bubbleOpen = true;
   bubbleHovering = true;
@@ -3776,19 +4029,20 @@ app.whenReady().then(() => {
       }
     }
   });
+  const savedHotkeys = sanitizeHotkeyMap(loadSettings().hotkey || {});
+  Object.keys(savedHotkeys).forEach((actionKey) => {
+    const acc = savedHotkeys[actionKey];
+    if (!acc) return;
+    if (actionKey === 'toggle') registerHotkey(acc);
+    else registerActionHotkey(actionKey, acc);
+  });
   createTray();
   initializeMainWindowRuntime('startup');
   /* ready-to-show 正常會立即顯示；若渲染進程延遲或視窗未映射，1.5 秒後兜底顯示 */
   setTimeout(() => {
     if (!mainWindowShown && mainWindow && !mainWindow.isDestroyed()) showMainWindowInactive();
   }, 1500);
-  registerHotkey(s.hotkey.toggle);
   /* 其他托盤動作熱鍵（可留空） */
-  ['raiseOnce', 'pin', 'newEvent', 'importClipboard', 'bubble', 'search'].forEach((key) => {
-    const acc = s.hotkey[key];
-    if (!acc) return;
-    try { globalShortcut.register(acc, () => runTrayAction(key)); } catch { /* ignore */ }
-  });
 });
 
 app.on('window-all-closed', () => app.quit());

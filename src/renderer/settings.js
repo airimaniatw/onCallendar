@@ -6,6 +6,8 @@ window.CW = window.CW || {};
 window.CW.settings = (function () {
   const ICONS = window.CW.icons;
   const T = window.CW.t;
+  /* 熱鍵黑白灰名單統一由共用策略模組判定，避免字串比對跨檔漂移 */
+  const POLICY = window.CW.hotkeyPolicy;
   let settingsOpen = false;
 
   function normalizeRevealMode(value) {
@@ -184,31 +186,28 @@ window.CW.settings = (function () {
     ['pin', 'hotkeyPin'],
     ['newEvent', 'hotkeyNewEvent'],
     ['importClipboard', 'hotkeyImportClipboard'],
+    ['search', 'hotkeySearch'],
     ['bubble', 'hotkeyBubble'],
-    ['search', 'hotkeySearch']
   ];
-
-  /* 一般熱鍵：只在行事曆視窗取得焦點時生效 */
   const LOCAL_HOTKEY_ITEMS = [
+    ['localRaiseOnce', 'localHotkeyRaiseOnce'],
+    ['localPin', 'localHotkeyPin'],
     ['localNewEvent', 'localHotkeyNewEvent'],
     ['localImportClipboard', 'localHotkeyImportClipboard'],
-    ['localBubble', 'localHotkeyBubble'],
     ['localSearch', 'localHotkeySearch']
   ];
-
-  /* 把鍵盤事件轉成 Electron accelerator */
   function accelFromEvent(e) {
     const k = e.key;
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(k)) return '';
     const mods = [];
-    if (e.ctrlKey) mods.push('CommandOrControl');
+    if (e.ctrlKey) mods.push('Ctrl');
     if (e.altKey) mods.push('Alt');
     if (e.shiftKey) mods.push('Shift');
     if (e.metaKey) mods.push('Super');
     let key = '';
     if (/^[a-zA-Z]$/.test(k)) key = k.toUpperCase();
     else if (/^[0-9]$/.test(k)) key = k;
-    else if (/^F\d{1,2}$/.test(k)) key = k;
+    else if (/^f\d{1,2}$/i.test(k)) key = k.toUpperCase();
     else {
       const map = {
         ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
@@ -219,9 +218,10 @@ window.CW.settings = (function () {
       };
       key = map[k] || '';
     }
-    if (!key) return '';
-    if (!mods.length) return '';
-    return [...mods, key].join('+');
+    if (!key || !mods.length) return '';
+    const order = ['Ctrl', 'Alt', 'Shift', 'Super'];
+    const ordered = order.filter((m) => mods.includes(m));
+    return ordered.concat(key).join('+');
   }
 
   async function open(opts) {
@@ -284,6 +284,12 @@ window.CW.settings = (function () {
           zoneWatch = null;
         }
         if (authStateOff) { authStateOff(); authStateOff = null; }
+        /* 關閉設定頁時強制卸載錄鍵監聽，避免 body 殘留 hk-recording 吞掉主畫面按鍵 */
+        hkLeaveHandlers.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
+        if (hkCaptureHandler) { document.removeEventListener('keydown', hkCaptureHandler, true); hkCaptureHandler = null; }
+        if (hkKeyUpHandler) { document.removeEventListener('keyup', hkKeyUpHandler, true); hkKeyUpHandler = null; }
+        hkRecordingKey = '';
+        document.body.classList.remove('hk-recording');
         window.CW.pickers.closeAll();
         root.innerHTML = '';
         try { window.api.win.modal(false); } catch { /* ignore */ }
@@ -882,76 +888,344 @@ window.CW.settings = (function () {
         )
       );
 
-      /* ================= 熱鍵設定 ================= */
-      const hotkeys = Object.assign({}, s.hotkey);
-      const localHotkeys = Object.assign({}, s.hotkeyLocal || {});
-      const hkInputs = {};
-      const hkStatus = h('div', { class: 'hint' });
+      /* ================= 熱鍵設定（逐列隔離） ================= */
+      const hkStore = {
+        global: Object.assign({}, s.hotkey),
+        local: Object.assign({}, s.hotkeyLocal || {})
+      };
+      const hkRows = new Map();
+      const hkRefs = new Map();
+      let hkRecordingKey = '';
+      let hkCaptureHandler = null;
+      let hkKeyUpHandler = null;
+      let hkStatusConflictEl = null;
       const hkLeft = [];
       const hkRight = [];
 
-      const applyHotkeys = async () => {
-        const payload = {};
-        HOTKEY_ITEMS.forEach(([k]) => { payload[k] = hotkeys[k] || ''; });
-        const r = await window.api.hotkey.setAll(payload);
-        await save({
-          hotkey: Object.assign({}, s.hotkey, payload),
-          hotkeyLocal: Object.assign({}, s.hotkeyLocal || {}, localHotkeys)
-        });
-        hkStatus.textContent = r && r.ok ? T.hotkeyApplied : T.hotkeyFailed((r && r.failed || []).join('、'));
+      const hkNorm = (raw) => POLICY.normalizeAccel(raw).accel;
+      const hkIsConflict = (row) => row.errorCode === 'duplicate_same_scope'
+        || row.errorCode === 'duplicate_cross_scope';
+      const hkIsGrayDraft = (row) => Boolean(row.draftAccel) && POLICY.isGraylisted(row.draftAccel);
+      const hkFeedbackText = (code) => {
+        if (code === 'reserved') return T.hotkeySystemConflict || T.hotkeyReserved;
+        if (code === 'ipc_fail') return T.hotkeyIpcFail;
+        return T.hotkeyNotCombo || T.hotkeyInvalid;
       };
-
-      const recordInto = (store, key, input) => {
-        input.value = T.pressCombo;
-        input.classList.add('rec');
-        const onKey = (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'Escape') {
-            input.value = store[key] || '';
-            input.classList.remove('rec');
-            document.removeEventListener('keydown', onKey, true);
+      /* 底部狀態列同時承載衝突與灰名單提示，不新增列內提示節點 */
+      const hkSetStatusHint = () => {
+        if (!hkStatusConflictEl) return;
+        const rows = [...hkRows.values()];
+        const hasConflict = rows.some(hkIsConflict);
+        const hasGray = !hasConflict && rows.some(hkIsGrayDraft);
+        hkStatusConflictEl.hidden = !(hasConflict || hasGray);
+        hkStatusConflictEl.dataset.conflict = hasConflict ? 'true' : 'false';
+        hkStatusConflictEl.className = 'hint hk-conflict-status'
+          + (hasConflict ? ' set-bad' : (hasGray ? ' set-warn' : ''));
+        hkStatusConflictEl.textContent = hasConflict
+          ? (T.hotkeyConflictStatus || 'Hotkey conflict')
+          : (hasGray ? (T.hotkeyGrayWarn || 'May clash with system/app keys') : '');
+      };
+      const hkRowOf = (category, key, textKey) => {
+        const mapKey = category + ':' + key;
+        if (!hkRows.has(mapKey)) {
+          const value = hkNorm(hkStore[category][key] || '');
+          hkRows.set(mapKey, {
+            actionKey: key,
+            scope: category,
+            label: T[textKey] || textKey,
+            draftAccel: value,
+            confirmedAccel: value,
+            status: 'idle',
+            feedback: '',
+            errorCode: 'none',
+            dirty: false,
+            lastUpdatedAt: 0
+          });
+        }
+        return hkRows.get(mapKey);
+      };
+      const hkTakenByScope = (row) => {
+        const same = [];
+        const cross = [];
+        for (const [mapKey, other] of hkRows) {
+          if (mapKey === (row.scope + ':' + row.actionKey) || !other.confirmedAccel) continue;
+          const sig = POLICY.signatureOf(other.confirmedAccel);
+          if (other.scope === row.scope) same.push(sig);
+          else cross.push(sig);
+        }
+        return { same: same, cross: cross };
+      };
+      const hkConflictOf = (row, accel) => {
+        const sig = POLICY.signatureOf(accel);
+        if (!sig) return 'none';
+        const taken = hkTakenByScope(row);
+        const same = taken.same.indexOf(sig) !== -1;
+        const cross = taken.cross.indexOf(sig) !== -1;
+        return same ? 'duplicate_same_scope' : (cross ? 'duplicate_cross_scope' : 'none');
+      };
+      const hkStopRecording = (restore) => {
+        if (hkCaptureHandler) {
+          document.removeEventListener('keydown', hkCaptureHandler, true);
+          hkCaptureHandler = null;
+        }
+        if (hkKeyUpHandler) {
+          document.removeEventListener('keyup', hkKeyUpHandler, true);
+          hkKeyUpHandler = null;
+        }
+        if (hkRecordingKey) {
+          const row = hkRows.get(hkRecordingKey);
+          const refs = hkRefs.get(hkRecordingKey);
+          if (row) {
+            if (restore) row.draftAccel = row.confirmedAccel;
+            if (row.status === 'recording' || row.status === 'feedback') {
+              row.status = 'idle';
+              row.feedback = '';
+            }
+            if (refs) hkRenderRow(row, refs);
+          }
+          hkRecordingKey = '';
+        }
+        document.body.classList.remove('hk-recording');
+        hkSetStatusHint();
+      };
+      const hkRenderRow = (row, refs) => {
+        const placeholder = T.clickThenPress || 'Click for combo';
+        const recording = row.status === 'recording';
+        const feedback = row.status === 'feedback';
+        const draft = row.draftAccel || '';
+        refs.input.classList.remove('rec', 'set-bad', 'set-warn');
+        if (feedback) {
+          refs.input.value = hkFeedbackText(row.feedback);
+          refs.input.placeholder = T.pressCombo || 'Press key combo';
+          refs.input.classList.add('set-bad');
+        } else if (recording) {
+          refs.input.value = T.pressCombo || 'Press key combo';
+          refs.input.placeholder = T.pressCombo || 'Press key combo';
+          refs.input.classList.add('rec');
+        } else if (draft) {
+          refs.input.value = draft;
+          refs.input.placeholder = placeholder;
+          if (row.errorCode === 'duplicate_same_scope') refs.input.classList.add('set-bad');
+          else if (row.errorCode === 'duplicate_cross_scope' || hkIsGrayDraft(row)) {
+            refs.input.classList.add('set-warn');
+          }
+        } else {
+          refs.input.value = '';
+          refs.input.placeholder = placeholder;
+        }
+        const validDraft = Boolean(POLICY.normalizeAccel(draft).ok);
+        const dirty = draft !== (row.confirmedAccel || '');
+        const canApply = !recording && !feedback && row.status !== 'saving' && validDraft && dirty
+          && row.errorCode !== 'reserved' && row.errorCode !== 'not_combo' && row.errorCode !== 'invalid';
+        const canClear = !recording && !feedback && row.status !== 'saving' && Boolean(row.confirmedAccel);
+        refs.ok.disabled = !canApply;
+        refs.ok.setAttribute('aria-disabled', canApply ? 'false' : 'true');
+        refs.clear.disabled = !canClear;
+        refs.clear.setAttribute('aria-disabled', canClear ? 'false' : 'true');
+        refs.field.dataset.action = row.actionKey;
+        refs.field.dataset.scope = row.scope;
+        refs.field.dataset.status = row.status;
+        refs.field.dataset.error = row.errorCode;
+        refs.field.dataset.confirmed = row.confirmedAccel || '';
+        refs.field.dataset.draft = draft;
+        hkSetStatusHint();
+      };
+      const hkRenderAll = () => {
+        for (const [mapKey, row] of hkRows) {
+          const refs = hkRefs.get(mapKey);
+          if (refs) hkRenderRow(row, refs);
+        }
+      };
+      const hkSave = () => save({
+        hotkey: Object.assign({}, hkStore.global),
+        hotkeyLocal: Object.assign({}, hkStore.local)
+      });
+      const hkCommit = async (row, refs) => {
+        if (row.status === 'saving' || row.status === 'recording') return;
+        const normalized = POLICY.normalizeAccel(row.draftAccel);
+        if (!normalized.ok || POLICY.isBlacklisted(normalized.accel)) {
+          row.errorCode = 'reserved';
+          row.status = 'feedback';
+          row.feedback = 'reserved';
+          hkRenderRow(row, refs);
+          return;
+        }
+        const accel = normalized.accel;
+        if (accel === (row.confirmedAccel || '')) return;
+        const taken = hkTakenByScope(row);
+        const verdict = POLICY.decide(accel, {
+          taken: taken.same.concat(taken.cross),
+          overrideWarning: true
+        });
+        if (verdict.decision !== 'allow') {
+          row.errorCode = verdict.errorCode;
+          row.status = 'feedback';
+          row.feedback = verdict.errorCode;
+          hkRenderRow(row, refs);
+          return;
+        }
+        row.status = 'saving';
+        hkRenderRow(row, refs);
+        if (row.scope === 'global') {
+          const r = await window.api.hotkey.setOne({
+            scope: row.scope,
+            actionKey: row.actionKey,
+            accel: accel,
+            overrideWarning: true
+          });
+          if (!r || !r.ok) {
+            row.draftAccel = row.confirmedAccel;
+            row.dirty = false;
+            row.errorCode = (r && r.reason === 'reserved') ? 'reserved'
+              : (r && r.reason === 'duplicate') ? 'duplicate_same_scope' : 'ipc_fail';
+            row.status = 'feedback';
+            row.feedback = row.errorCode;
+            hkRenderRow(row, refs);
             return;
           }
-          const acc = accelFromEvent(e);
-          if (!acc) return;
-          store[key] = acc;
-          input.value = acc;
-          input.classList.remove('rec');
-          document.removeEventListener('keydown', onKey, true);
+        }
+        hkStore[row.scope][row.actionKey] = accel;
+        row.draftAccel = accel;
+        row.confirmedAccel = accel;
+        row.dirty = false;
+        row.errorCode = hkIsGrayDraft(row) ? 'graylisted' : 'none';
+        row.status = 'idle';
+        row.feedback = '';
+        row.lastUpdatedAt = Date.now();
+        hkRenderAll();
+        await hkSave();
+      };
+      const hkClear = async (row, refs) => {
+        if (row.status === 'saving') return;
+        row.status = 'saving';
+        hkRenderRow(row, refs);
+        if (row.scope === 'global') {
+          const r = await window.api.hotkey.setOne({ scope: row.scope, actionKey: row.actionKey, accel: '' });
+          if (!r || !r.ok) {
+            row.status = 'feedback';
+            row.feedback = 'ipc_fail';
+            hkRenderRow(row, refs);
+            return;
+          }
+        }
+        hkStore[row.scope][row.actionKey] = '';
+        row.draftAccel = '';
+        row.confirmedAccel = '';
+        row.dirty = false;
+        row.errorCode = 'none';
+        row.status = 'idle';
+        row.feedback = '';
+        row.lastUpdatedAt = Date.now();
+        hkRenderAll();
+        await hkSave();
+      };
+      const hkRecord = (row, refs) => {
+        hkStopRecording(true);
+        hkRecordingKey = row.scope + ':' + row.actionKey;
+        row.status = 'recording';
+        row.feedback = '';
+        row.errorCode = 'none';
+        document.body.classList.add('hk-recording');
+        hkRenderRow(row, refs);
+        const showFeedback = (code) => {
+          row.status = 'feedback';
+          row.feedback = code;
+          hkRenderRow(row, refs);
         };
-        document.addEventListener('keydown', onKey, true);
+        const clearFeedback = () => {
+          if (row.status !== 'feedback') return;
+          row.status = 'recording';
+          row.feedback = '';
+          hkRenderRow(row, refs);
+        };
+        hkCaptureHandler = (e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault(); e.stopPropagation();
+            hkStopRecording(true); return;
+          }
+          if (['Control', 'Shift', 'Alt', 'Meta', 'CapsLock'].indexOf(e.key) !== -1) {
+            e.preventDefault(); return;
+          }
+          if (e.isComposing || e.keyCode === 229) return;
+          e.preventDefault(); e.stopPropagation();
+          const fromEvent = accelFromEvent(e);
+          const normalized = POLICY.normalizeAccel(fromEvent);
+          if (!normalized.ok) {
+            showFeedback('not_combo');
+            return;
+          }
+          if (POLICY.isBlacklisted(normalized.accel)) {
+            showFeedback('reserved');
+            return;
+          }
+          const conflict = hkConflictOf(row, normalized.accel);
+          row.draftAccel = normalized.accel;
+          row.dirty = normalized.accel !== row.confirmedAccel;
+          row.errorCode = conflict !== 'none' ? conflict : (POLICY.isGraylisted(normalized.accel) ? 'graylisted' : 'none');
+          hkStopRecording(false);
+          row.status = 'idle';
+          hkRenderRow(row, refs);
+        };
+        hkKeyUpHandler = () => clearFeedback();
+        document.addEventListener('keydown', hkCaptureHandler, true);
+        document.addEventListener('keyup', hkKeyUpHandler, true);
       };
-
-      const mkHotkeyRow = (store, key, textKey) => {
-        const input = h('input', { type: 'text', readonly: 'readonly', placeholder: T.clickThenPress });
-        input.value = store[key] || '';
-        input.addEventListener('click', () => recordInto(store, key, input));
-        hkInputs[key] = input;
-        const okBtn = h('button', { class: 'btn primary sm', type: 'button', text: T.confirm });
-        okBtn.addEventListener('click', () => applyHotkeys());
-        const clearBtn = h('button', { class: 'btn ghost sm', type: 'button', text: T.clear });
-        clearBtn.addEventListener('click', () => { store[key] = ''; input.value = ''; });
-        return h('div', { class: 'field' },
-          h('label', { text: T[textKey] || textKey }),
-          h('div', { class: 'hotkey-row' }, input, okBtn, clearBtn));
+      const hkBuild = (category, key, textKey) => {
+        const row = hkRowOf(category, key, textKey);
+        const mapKey = category + ':' + key;
+        const refs = {
+          field: h('div', { class: 'field', 'data-action': row.actionKey, 'data-scope': category }),
+          input: h('input', {
+            type: 'text', readonly: 'readonly', placeholder: T.clickThenPress || 'Click for combo'
+          }),
+          ok: h('button', { class: 'btn primary sm', type: 'button', text: T.confirm || 'Apply' }),
+          clear: h('button', { class: 'btn ghost sm', type: 'button', text: T.clear || 'Clear' })
+        };
+        hkRefs.set(mapKey, refs);
+        refs.input.addEventListener('click', () => hkRecord(row, refs));
+        refs.input.addEventListener('blur', () => {
+          if (row.status === 'recording' || row.status === 'feedback') hkStopRecording(true);
+        });
+        refs.ok.addEventListener('mousedown', (e) => e.preventDefault());
+        refs.clear.addEventListener('mousedown', (e) => e.preventDefault());
+        refs.ok.addEventListener('click', () => hkCommit(row, refs));
+        refs.clear.addEventListener('click', () => hkClear(row, refs));
+        hkRenderRow(row, refs);
+        refs.field.append(
+          h('label', { text: row.label }),
+          h('div', { class: 'hotkey-row' }, refs.input, refs.ok, refs.clear)
+        );
+        const stopOnLeave = () => {
+          if (row.status === 'recording' || row.status === 'feedback') hkStopRecording(true);
+        };
+        hkLeaveHandlers.push(stopOnLeave);
+        return refs.field;
       };
+      const hkLeaveHandlers = [];
+      if (activate) {
+        const prevActivate = activate;
+        activate = (key, focusTab = false) => {
+          if (key !== 'hotkey') hkLeaveHandlers.forEach((fn) => fn());
+          prevActivate(key, focusTab);
+        };
+      }
+      window.addEventListener('blur', () => hkLeaveHandlers.forEach((fn) => fn()));
 
-      HOTKEY_ITEMS.forEach(([key, textKey]) => hkLeft.push(mkHotkeyRow(hotkeys, key, textKey)));
-      LOCAL_HOTKEY_ITEMS.forEach(([key, textKey]) => hkRight.push(mkHotkeyRow(localHotkeys, key, textKey)));
+      HOTKEY_ITEMS.forEach(([key, textKey]) => hkLeft.push(hkBuild('global', key, textKey)));
+      LOCAL_HOTKEY_ITEMS.forEach(([key, textKey]) => hkRight.push(hkBuild('local', key, textKey)));
+      hkRenderAll();
 
       panes.hotkey.append(
         col(
           h('div', { class: 'section-title', text: T.globalHotkeys }),
-          ...hkLeft,
-          hkStatus
+          ...hkLeft
         ),
         col(
           h('div', { class: 'section-title' },
             h('span', { text: T.localHotkeys }),
             h('span', {
               text: T.localHotkeyHint,
-              style: 'margin-left:8px;font-weight:400;color:var(--muted);font-size:0.82em'
+              style: 'margin-left:8px;font-weight:400;color:var(--muted);font-size:0.68em'
             })),
           ...hkRight
         )
@@ -1122,16 +1396,16 @@ window.CW.settings = (function () {
       /* ================= Google 帳號 ================= */
       const gBox = h('div', { class: 'env-box', text: T.bubbleLoading });
       const gStatus = h('div', { class: 'hint' });
-      const gActions = h('div', { class: 'row acct-actions-row', style: 'margin-top:8px;gap:6px;flex-wrap:wrap' });
       const gCals = h('div', { class: 'cal-list' });
       const gGroupFilter = h('select');
       const gGroupRow = h('div', { class: 'field' }, h('label', { text: T.accountGroup }), gGroupFilter);
       const icsList = h('div', { class: 'cal-list', style: 'max-height:150px' });
 
-      /* ICS 預設色依目前主題反相：dark -> #FFFFFF，light -> #000000 */
-      const colorForIcsSource = () => (
-        document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF'
-      );
+      /* ICS/本機日曆慣用色：優先 calendarColors 記憶，其次來源色，最後依主題反相 */
+      const colorForIcsSource = (key, fallback) => {
+        const remembered = calendarColorOf(key, fallback);
+        return remembered || (document.documentElement.dataset.theme === 'light' ? '#000000' : '#FFFFFF');
+      };
 
       const normalizeIcsKey = (sourceType, value) => {
         const v = String(value || '').trim();
@@ -1186,7 +1460,7 @@ window.CW.settings = (function () {
 
       const icsLabelInput = h('input', { type: 'text', placeholder: '自動命名' });
       const icsGroupInput = h('input', { type: 'text', placeholder: '預設', value: '預設' });
-      const icsColorBtn = colorEl(colorForIcsSource('ics-new'), () => {});
+      const icsColorBtn = colorEl(colorForIcsSource('ics:ics-new'), () => {});
       const icsInput = h('input', {
         type: 'text',
         placeholder: T.icsUrlOrFile || '貼上 .ics 訂閱網址或選擇本機檔案'
@@ -1199,7 +1473,6 @@ window.CW.settings = (function () {
         icsList.innerHTML = '';
         if (!icsSources.length) {
           icsList.append(h('div', { class: 'hint', text: '尚未加入 ICS 來源。' }));
-          return;
         }
         icsSources.forEach((src) => {
           const cb = h('input', { type: 'checkbox' });
@@ -1218,14 +1491,14 @@ window.CW.settings = (function () {
             'aria-label': '變更來源顏色'
           });
           const paintChip = () => {
-            const color = src.color || colorForIcsSource(src.id);
+            const color = colorForIcsSource('ics:' + src.id, src.color);
             chip.dataset.value = color;
             chip.style.background = color;
             chip.textContent = '';
           };
           paintChip();
           chip.addEventListener('click', () => {
-            window.CW.pickers.colorPicker(chip, src.color || colorForIcsSource(src.id), async (v) => {
+            window.CW.pickers.colorPicker(chip, colorForIcsSource('ics:' + src.id, src.color), async (v) => {
               src.color = v;
               paintChip();
               await persistIcsSources();
@@ -1260,6 +1533,24 @@ window.CW.settings = (function () {
             h('span', { class: 'ics-title', title: detail, text: labelText }),
             chip, del));
         });
+        icsList.append(h('div', { class: 'divider' }));
+        icsList.append(h('div', { class: 'hint cal-section-label', text: T.otherCalendars || 'Other calendars' }));
+        icsList.append((() => {
+          const chip = colorEl(calendarColorOf('local', ''), async (v) => {
+            await save({ calendarColors: { local: v } });
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          }, { compact: true, label: T.color || 'Color' });
+          const cb = h('input', { type: 'checkbox', checked: s.local && s.local.enabled === true });
+          cb.addEventListener('change', async () => {
+            await save({ local: { enabled: cb.checked } });
+            renderIcsList();
+            refreshCalendars();
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          });
+          return h('div', { class: 'check-line cal-item' }, chip,
+            h('label', { class: 'cal-check-label' }, cb,
+              h('span', { class: 'ics-title', title: T.localCalendarFile, text: T.localCalendarFile })));
+        })());
       };
 
       const btnIcsSave = h('button', { class: 'btn primary sm', type: 'button', text: T.saveAndSync || '儲存並同步' });
@@ -1284,7 +1575,7 @@ window.CW.settings = (function () {
           label: userLabel || inferIcsLabel(normalized, isUrl),
           group: icsGroupInput.value.trim() || '預設',
           enabled: true,
-          color: icsColorBtn.dataset.value || colorForIcsSource(icsEditingId || `ics-${Date.now().toString(36)}`),
+          color: icsColorBtn.dataset.value || colorForIcsSource('ics:' + (icsEditingId || `ics-${Date.now().toString(36)}`)),
           sourceType: isUrl ? 'url' : 'file',
           url: isUrl ? normalized : '',
           path: isUrl ? '' : normalized
@@ -1324,10 +1615,10 @@ window.CW.settings = (function () {
               probeError = String(err.message || err);
             }
             if (probeError && (/404/.test(probeError) || /VCALENDAR/i.test(probeError))) {
-              const keep = (await window.api.ui.confirm(
-                T.icsProbeConfirm ? T.icsProbeConfirm(probeError) : `此 ICS 來源下載失敗：${probeError}\n\n要保留這個來源嗎？按「確定」保留，按「取消」不加入。`,
-                { okText: T.confirm || '確認', cancelText: T.cancel || '取消' }
-              )).ok;
+              const keep = await window.CW.dialog.confirm(
+                T.icsProbeConfirm(probeError),
+                { okText: T.confirm || 'OK', cancelText: T.cancel || 'Cancel' }
+              );
               if (!keep) {
                 icsStatus.textContent = T.icsCancelled || '已取消加入此 ICS 來源。';
                 icsStatus.className = 'hint';
@@ -1354,7 +1645,7 @@ window.CW.settings = (function () {
           if (!isEditing) {
             icsInput.value = '';
             icsLabelInput.value = '';
-            icsColorBtn.setValue(colorForIcsSource('ics-new'));
+            icsColorBtn.setValue(colorForIcsSource('ics:ics-new'));
           }
           renderIcsList();
           refreshCalendars();
@@ -1380,11 +1671,11 @@ window.CW.settings = (function () {
         }
       });
 
-      const btnConnect = h('button', { class: 'btn primary sm', type: 'button', text: T.connectGoogle || '連線 Google 帳號' });
+      const btnConnect = h('button', { class: 'btn sm', type: 'button', text: T.connectGoogle || '連線 Google 帳號' });
       btnConnect.disabled = true;
       btnConnect.title = T.checkingClientId || '正在檢查 OAuth Client ID…';
       const clientIdInput = h('input', { type: 'password', placeholder: 'xxx.apps.googleusercontent.com', autocomplete: 'off' });
-      const clientSecretInput = h('input', { type: 'password', placeholder: T.clientSecretPlaceholder || '選填（留空不變）', autocomplete: 'off' });
+      const clientSecretInput = h('input', { type: 'password', placeholder: '', autocomplete: 'off' });
       const btnSaveClientId = h('button', { class: 'btn sm', type: 'button', text: T.save || '儲存' });
       const btnCopyClientId = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientId || '複製 OAuth Client ID' });
       const btnCopyClientSecret = h('button', { class: 'btn oauth-copy', type: 'button', text: '⧉', title: T.copyClientSecret || '複製 OAuth 用戶端密碼' });
@@ -1412,8 +1703,37 @@ window.CW.settings = (function () {
       };
       btnCopyClientId.addEventListener('click', () => copyFieldValue(clientIdInput, btnCopyClientId));
       btnCopyClientSecret.addEventListener('click', () => copyFieldValue(clientSecretInput, btnCopyClientSecret));
-      clientIdInput.addEventListener('input', () => syncCopyState(clientIdInput, btnCopyClientId));
-      clientSecretInput.addEventListener('input', () => syncCopyState(clientSecretInput, btnCopyClientSecret));
+      /* 以「已儲存值」為基準判斷輸入是否有變更：有變更才點亮儲存，儲存成功後才點亮連線 */
+      let savedClientId = '';
+      let savedHasSecret = false;
+      const oauthStatusLine = h('div', { class: 'oauth-hint-line' });
+      const oauthOpLine = h('div', { class: 'oauth-hint-line' });
+      const oauthLink = document.createElement('a');
+      oauthLink.className = 'oauth-link';
+      oauthLink.href = 'https://console.cloud.google.com/apis/credentials';
+      oauthLink.textContent = 'Google Cloud Console';
+      oauthLink.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        window.api.openExternal('https://console.cloud.google.com/apis/credentials');
+      });
+      oauthOpLine.append(
+        document.createTextNode(T.oauthHintBefore || 'Create a desktop OAuth Client ID in '),
+        oauthLink,
+        document.createTextNode(T.oauthHintAfter || '; leave Client Secret blank if none.')
+      );
+      const oauthHint = h('div', { class: 'hint oauth-hint' }, oauthStatusLine, oauthOpLine);
+      const syncOauthActions = () => {
+        const dirty = clientIdInput.value.trim() !== savedClientId
+          || Boolean(clientSecretInput.value.trim());
+        btnSaveClientId.classList.toggle('primary', dirty);
+        btnConnect.classList.toggle('primary', !dirty && Boolean(savedClientId));
+        btnConnect.disabled = dirty || !savedClientId;
+        btnConnect.title = dirty
+          ? (T.saveFirstHint || '請先儲存設定')
+          : (savedClientId ? '' : T.clientIdMissing);
+      };
+      clientIdInput.addEventListener('input', () => { syncCopyState(clientIdInput, btnCopyClientId); syncOauthActions(); });
+      clientSecretInput.addEventListener('input', () => { syncCopyState(clientSecretInput, btnCopyClientSecret); syncOauthActions(); });
       syncCopyState(clientIdInput, btnCopyClientId);
       syncCopyState(clientSecretInput, btnCopyClientSecret);
       const clientIdBox = h('div', { class: 'field' },
@@ -1423,31 +1743,27 @@ window.CW.settings = (function () {
             h('div', { class: 'row oauth-input-row' }, clientIdInput, btnCopyClientId)
           ),
           h('div', { class: 'field oauth-field' },
-            h('label', { text: T.clientSecretOptional || 'OAuth 密碼（選填）' }),
+            h('label', { text: T.clientSecretOptional || 'Client Secret (optional)' }),
             h('div', { class: 'row oauth-input-row' }, clientSecretInput, btnCopyClientSecret)
           )
         ),
-        h('div', {
-          class: 'hint',
-          text: T.pkceHint || '桌面端優先使用 PKCE；需要時再填 OAuth 用戶端密碼。',
-          title: T.pkceHintTitle || '桌面端優先使用 PKCE；僅當 Google 要求 OAuth 用戶端密碼時才需填寫，填寫後請妥善保管。'
-        }),
-        h('div', { class: 'row', style: 'margin-top:6px' }, btnSaveClientId)
+        oauthHint,
+        h('div', { class: 'row oauth-actions-row', style: 'margin-top:6px;gap:6px;flex-wrap:wrap' }, btnSaveClientId, btnConnect)
       );
 
       const syncAuthActions = (st) => {
         const has = Boolean(st && st.hasClientId);
-        btnConnect.hidden = !has;
-        btnConnect.disabled = !has;
-        btnConnect.title = has ? '' : T.clientIdMissing;
+        savedClientId = has ? String(st.clientId || '') : '';
+        savedHasSecret = Boolean(st && st.hasSecret);
         if (has) clientIdInput.value = st.clientId || '';
         clientSecretInput.value = '';
-        clientSecretInput.placeholder = st && st.hasSecret ? T.clientSecretSaved : T.clientSecretPlaceholder;
+        /* 無值時保持空白；有值時以遮罩字元示意，實際值不回填以免誤存 */
+        clientSecretInput.placeholder = savedHasSecret ? '••••••••' : '';
+        oauthStatusLine.textContent = T.notConnectedGoogle || 'Google account is not connected. Enter an OAuth Client ID to authorize.';
+        oauthStatusLine.hidden = Boolean(st && st.connected);
         syncCopyState(clientIdInput, btnCopyClientId);
         syncCopyState(clientSecretInput, btnCopyClientSecret);
-        if (!has && !gStatus.textContent) {
-          gStatus.textContent = T.notConnectedGoogle;
-        }
+        syncOauthActions();
       };
 
       const authPhaseText = (st) => {
@@ -1574,20 +1890,19 @@ window.CW.settings = (function () {
             return;
           }
           s.google = { ...(s.google || {}), clientId };
+          savedClientId = clientId;
+          savedHasSecret = Boolean(r && r.hasSecret) || Boolean(clientSecret);
           gStatus.textContent = clientId ? T.clientIdSaved : T.clientIdCleared;
           gStatus.className = 'hint';
-          syncAuthActions({
-            hasClientId: Boolean(clientId),
-            clientId,
-            hasSecret: Boolean(r && r.hasSecret) || Boolean(clientSecret)
-          });
+          clientSecretInput.value = '';
+          clientSecretInput.placeholder = savedHasSecret ? '••••••••' : '';
+          syncOauthActions();
         } catch (err) {
           gStatus.textContent = T.saveFailedPrefix + String(err.message || err);
           gStatus.className = 'hint set-bad';
         }
       });
 
-      gActions.append(btnConnect);
       gGroupFilter.addEventListener('change', () => refreshCalendars());
 
       const renderGoogle = async (renderOpts = {}) => {
@@ -1626,11 +1941,11 @@ window.CW.settings = (function () {
             const btnRemove = h('button', { class: 'btn danger acct-action', type: 'button', text: T.remove });
             btnRemove.addEventListener('click', async () => {
               const labelText = a.email || a.name || T.accountFallback;
-              const answer = await window.api.ui.confirm(T.confirmRemoveAccount(labelText), {
-                okText: T.remove || '清除',
-                cancelText: T.cancel || '取消'
+              const ok = await window.CW.dialog.confirm(T.confirmRemoveAccount(labelText), {
+                okText: T.remove || 'Remove',
+                cancelText: T.cancel || 'Cancel'
               });
-              if (!answer.ok) return;
+              if (!ok) return;
               btnRemove.disabled = true;
               try {
                 const r = await window.api.auth.disconnect(a.id);
@@ -1687,93 +2002,125 @@ window.CW.settings = (function () {
           gGroupFilter.value = groups.some((g) => g.key === current) ? current : 'all';
         };
 
+        const localCalendarRow = (checked, primary) => {
+          const chip = colorEl(calendarColorOf('local', ''), async (v) => {
+            await save({ calendarColors: { local: v } });
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          }, { compact: true, label: T.color || 'Color' });
+          const cb = h('input', { type: 'checkbox', checked });
+          if (primary) {
+            cb.disabled = true;
+          } else {
+            cb.addEventListener('change', async () => {
+              await save({ local: { enabled: cb.checked } });
+              renderCalendars();
+              if (opts.onAuthChanged) await opts.onAuthChanged();
+            });
+          }
+          return h('div', { class: 'check-line cal-item' },
+            chip,
+            h('label', { class: 'cal-check-label' }, cb,
+              h('span', { class: 'ics-title', title: T.localCalendarFile, text: T.localCalendarFile })));
+        };
+
+        const icsCalendarRow = (src, checked, primary) => {
+          const cb = h('input', { type: 'checkbox', checked });
+          cb.addEventListener('change', async () => {
+            if (primary) src.enabled = cb.checked;
+            else src.showInGoogle = cb.checked;
+            await persistIcsSources();
+            renderIcsList();
+            renderCalendars();
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          });
+          const chip = colorEl(colorForIcsSource('ics:' + src.id, src.color), async (v) => {
+            src.color = v;
+            await persistIcsSources();
+            renderIcsList();
+            renderCalendars();
+            if (opts.onAuthChanged) await opts.onAuthChanged();
+          }, { compact: true, label: T.color || 'Color' });
+          const err = icsErrors[src.id] || '';
+          const statusMatch = /\((\d{3})\)/.exec(err);
+          const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
+          const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
+          const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
+          const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
+          return h('div', { class: 'check-line cal-item' },
+            chip,
+            h('label', { class: 'cal-check-label' }, cb,
+              h('span', { class: 'ics-title', title: detail, text: labelText })));
+        };
+
         const renderCalendars = () => {
           renderGroupFilter();
           gCals.innerHTML = '';
           const filter = gGroupFilter.value || 'all';
           const source = s.sourceType || 'google';
           const isIcs = source === 'ics';
-          if (source === 'local') {
-            const chip = colorEl(calendarColorOf('local', ''), async (v) => {
-              await save({ calendarColors: { local: v } });
-              if (opts.onAuthChanged) await opts.onAuthChanged();
-            }, { compact: true, label: T.color || 'Color' });
-            gCals.append(h('div', { class: 'check-line cal-item' },
-              chip,
-              h('label', { class: 'cal-check-label' },
-                h('input', { type: 'checkbox', checked: true, disabled: true }),
-                h('span', { text: T.localCalendarFile }))));
+          const isLocal = source === 'local';
+
+          if (isLocal) {
+            gCals.append(localCalendarRow(true, true));
             return;
           }
+
           if (isIcs) {
             const icsItems = icsSources.filter((src) => filter === 'all' || filter === `ics:${src.group || T.icsGroupPlaceholder}`);
             if (!icsItems.length) {
               gCals.append(h('div', { class: 'hint', text: T.noIcsSourcesHint }));
-              return;
+            } else {
+              icsItems.forEach((src) => gCals.append(icsCalendarRow(src, src.enabled !== false, true)));
             }
-            icsItems.forEach((src) => {
-              const cb = h('input', { type: 'checkbox' });
-              cb.checked = src.enabled !== false;
-              cb.addEventListener('change', async () => {
-                src.enabled = cb.checked;
-                await persistIcsSources();
-                renderIcsList();
-                if (opts.onAuthChanged) opts.onAuthChanged();
-              });
-              const chip = colorEl(src.color || colorForIcsSource(src.id), async (v) => {
-                src.color = v;
-                await persistIcsSources();
-                renderIcsList();
-                if (opts.onAuthChanged) opts.onAuthChanged();
-              }, { compact: true, label: T.color || 'Color' });
-              const err = icsErrors[src.id] || '';
-              const statusMatch = /\((\d{3})\)/.exec(err);
-              const errText = err ? `${T.downloadFailed}${statusMatch ? ` (${statusMatch[1]})` : ''}` : '';
-              const labelText = [src.label || T.unnamedCalendar, errText].filter(Boolean).join(' · ');
-              const sourceText = src.sourceType === 'file' ? T.localFile : T.icsUrl;
-              const detail = [labelText, sourceText, src.sourceType === 'file' ? src.path : src.url, err].filter(Boolean).join(' · ');
-              gCals.appendChild(h('div', { class: 'check-line cal-item' },
-                chip,
-                h('label', { class: 'cal-check-label' }, cb,
-                  h('span', { class: 'ics-title', title: detail, text: labelText }))));
-            });
+            gCals.append(h('div', { class: 'divider' }));
+            gCals.append(h('div', { class: 'hint cal-section-label', text: T.otherCalendars || 'Other calendars' }));
+            gCals.append(localCalendarRow(s.local && s.local.enabled === true, false));
             return;
           }
+
           const googleList = allCals.filter((c) => filter === 'all' || filter === `google:${c.accountId || ''}`);
           if (!googleList.length) {
             gCals.append(h('div', { class: 'hint', text: T.noCalendarsToShow }));
-            return;
-          }
-          googleList.forEach((c) => {
-            const cb = h('input', { type: 'checkbox' });
-            cb.checked = c.selected !== false;
-            cb.addEventListener('change', async () => {
-              const next = allCals
-                .filter((x) => (x.key === c.key ? cb.checked : x.selected !== false))
-                .map((x) => x.key);
-              cb.disabled = true;
-              try {
-                await window.api.gcal.selectCalendars(next);
-                c.selected = cb.checked;
+          } else {
+            googleList.forEach((c) => {
+              const cb = h('input', { type: 'checkbox' });
+              cb.checked = c.selected !== false;
+              cb.addEventListener('change', async () => {
+                const next = allCals
+                  .filter((x) => (x.key === c.key ? cb.checked : x.selected !== false))
+                  .map((x) => x.key);
+                cb.disabled = true;
+                try {
+                  await window.api.gcal.selectCalendars(next);
+                  c.selected = cb.checked;
+                  if (opts.onAuthChanged) await opts.onAuthChanged();
+                } catch (err) {
+                  cb.checked = !cb.checked;
+                  gStatus.textContent = T.loadFailedPrefix + String((err && (err.message || err)) || err);
+                  gStatus.className = 'hint set-bad';
+                } finally {
+                  cb.disabled = false;
+                }
+              });
+              const chip = colorEl(calendarColorOf(c.key, c.color), async (v) => {
+                await save({ calendarColors: { [c.key]: v } });
+                c.color = v;
                 if (opts.onAuthChanged) await opts.onAuthChanged();
-              } catch (err) {
-                cb.checked = !cb.checked;
-                gStatus.textContent = T.loadFailedPrefix + String((err && (err.message || err)) || err);
-                gStatus.className = 'hint set-bad';
-              } finally {
-                cb.disabled = false;
-              }
+              }, { compact: true, label: T.color || 'Color' });
+              gCals.appendChild(h('div', { class: 'check-line cal-item' },
+                chip,
+                h('label', { class: 'cal-check-label' }, cb, h('span', { text: c.name })),
+                c.writable === false ? h('span', { class: 'cal-ro', text: T.readonly }) : null));
             });
-            const chip = colorEl(calendarColorOf(c.key, c.color), async (v) => {
-              await save({ calendarColors: { [c.key]: v } });
-              c.color = v;
-              if (opts.onAuthChanged) await opts.onAuthChanged();
-            }, { compact: true, label: T.color || 'Color' });
-            gCals.appendChild(h('div', { class: 'check-line cal-item' },
-              chip,
-              h('label', { class: 'cal-check-label' }, cb, h('span', { text: c.name })),
-              c.writable === false ? h('span', { class: 'cal-ro', text: T.readonly }) : null));
-          });
+          }
+
+          gCals.append(h('div', { class: 'divider' }));
+          gCals.append(h('div', { class: 'hint cal-section-label', text: T.otherCalendars || 'Other calendars' }));
+          gCals.append(localCalendarRow(s.local && s.local.enabled === true, false));
+          if (icsSources.length) {
+            gCals.append(h('div', { class: 'divider' }));
+            icsSources.forEach((src) => gCals.append(icsCalendarRow(src, src.showInGoogle === true, false)));
+          }
         };
 
         refreshCalendars = renderCalendars;
@@ -1783,7 +2130,7 @@ window.CW.settings = (function () {
           ? (activeCount
               ? T.statusConnectedAccounts(activeCount, accounts.length - activeCount)
               : T.statusAllDisconnected)
-          : T.statusNotConnectedGoogle;
+          : '';
         if (!renderOpts.keepStatus) gStatus.textContent = statusText;
         return { accounts, allCals, calendarLoadError, statusText };
       };
@@ -1848,7 +2195,7 @@ window.CW.settings = (function () {
 
       const googleAccountPane = h('div', null,
         h('div', { class: 'section-title', style: 'font-size:0.9em;margin:10px 0 4px;border-bottom:0;color:var(--muted)' }, T.accountTitle),
-        gBox, gStatus, gActions, clientIdBox
+        gBox, gStatus, clientIdBox
       );
       const icsExtra = h('div', { class: 'ics-extra', hidden: true },
         h('div', { class: 'field' }, h('label', { text: T.displayNameOptional }), icsLabelInput),
@@ -1931,6 +2278,13 @@ window.CW.settings = (function () {
             ? (hasIcsEvents ? T.statusPartial : T.statusSyncFailed)
             : ((auth.connected || auth.icsConfigured) ? T.statusConnected : T.statusDisconnected);
       authEl = h('span', { class: 'hint', id: 'set-auth', text: authStatusText });
+      hkStatusConflictEl = h('span', {
+        class: 'hint set-bad hk-conflict-status',
+        id: 'set-hk-conflict',
+        text: '',
+        hidden: 'hidden'
+      });
+      hkSetStatusHint();
       let authBaseText = authEl.textContent;
       let authBaseClass = authEl.className;
       authEl.title = authBaseText;
@@ -1948,12 +2302,16 @@ window.CW.settings = (function () {
       const btnBackup = h('button', { class: 'btn', type: 'button', text: T.backupSettings, title: T.backupSettingsTitle });
       btnBackup.addEventListener('click', async () => {
         try {
-          const answer = await window.api.ui.confirm(T.backupConfirm, {
-            okText: T.backupSettings || '備份設定',
-            cancelText: T.cancel || '取消'
+          const choice = await window.CW.dialog.choose(T.backupSecretQuestion || 'Include Client Secret in backup? (Encrypted in JSON)', {
+            options: [
+              { value: 'clientIdOnly', label: T.backupScopeClientIdOnly || 'Client ID only' },
+              { value: 'includeSecret', label: T.backupScopeIncludeSecret || 'Include Client Secret', primary: true },
+              { value: 'cancel', label: T.cancel || 'Cancel' }
+            ],
+            cancelText: T.cancel || 'Cancel'
           });
-          if (!answer.ok) return;
-          const r = await window.api.settings.exportFile();
+          if (!choice || choice === 'cancel') return;
+          const r = await window.api.settings.exportFile({ includeClientSecret: choice === 'includeSecret', message: T.backupDialogHint });
           if (r && r.ok) setAuthHint(T.settingsBackedUp, 'hint set-ok');
           else if (r && r.error) setAuthHint(T.backupFailed + '：' + r.error, 'hint set-bad');
         } catch (err) {
@@ -1961,16 +2319,36 @@ window.CW.settings = (function () {
         }
       });
 
+      const describeBackupIssue = (item) => {
+        if (!item) return '';
+        if (typeof item === 'string') return item;
+        switch (item.code) {
+          case 'backupRootNotObject': return T.backupIssueRootNotObject;
+          case 'backupNoSchemaVersion': return T.backupIssueNoSchemaVersion;
+          case 'backupUnsupportedSchemaVersion':
+            return T.backupIssueUnsupportedSchemaVersion(item.version, item.supported);
+          case 'backupMissingField': return T.backupIssueMissingField(item.key);
+          case 'backupBadSourceType': return T.backupIssueBadSourceType;
+          case 'backupBadIcsSources': return T.backupIssueBadIcsSources;
+          case 'backupBadCalendars': return T.backupIssueBadCalendars;
+          default: return item.code || '';
+        }
+      };
+      const formatBackupIssues = (list) => (Array.isArray(list)
+        ? list.map(describeBackupIssue).filter(Boolean).join(T.backupIssueSeparator || '; ')
+        : '');
       const formatRestoreDiff = (summary) => {
+        const listSep = T.restoreListSeparator || ', ';
+        const labelSep = T.restoreLabelSeparator || ': ';
         const parts = [];
         if (summary && Array.isArray(summary.changed) && summary.changed.length) {
-          parts.push((T.restoreChanged ? T.restoreChanged(summary.changed.length) : `變更 ${summary.changed.length} 項`) + '：' + summary.changed.join('、'));
+          parts.push(T.restoreChanged(summary.changed.length) + labelSep + summary.changed.join(listSep));
         }
         if (summary && Array.isArray(summary.added) && summary.added.length) {
-          parts.push((T.restoreAdded ? T.restoreAdded(summary.added.length) : `新增 ${summary.added.length} 項`) + '：' + summary.added.join('、'));
+          parts.push(T.restoreAdded(summary.added.length) + labelSep + summary.added.join(listSep));
         }
         if (summary && Array.isArray(summary.removed) && summary.removed.length) {
-          parts.push((T.restoreRemoved ? T.restoreRemoved(summary.removed.length) : `移除 ${summary.removed.length} 項`) + '：' + summary.removed.join('、'));
+          parts.push(T.restoreRemoved(summary.removed.length) + labelSep + summary.removed.join(listSep));
         }
         return parts.join('\n');
       };
@@ -1981,26 +2359,27 @@ window.CW.settings = (function () {
           const dry = await window.api.settings.importFile({ dryRun: true });
           if (!dry || dry.canceled) return;
           if (!dry.ok) {
-            setAuthHint(T.restoreInvalid + '：' + (dry.error || ''), 'hint set-bad');
+            setAuthHint(T.restoreInvalid + ' ' + formatBackupIssues(dry.errors), 'hint set-bad');
             return;
+          }
+          const missingKeys = Array.isArray(dry.missingKeys) ? dry.missingKeys : [];
+          if (missingKeys.length) {
+            await window.CW.dialog.alert(T.restoreMissingKeys(missingKeys.join(T.restoreListSeparator || ', ')));
           }
           const diffText = formatRestoreDiff(dry.summary);
           const warnText = Array.isArray(dry.warnings) && dry.warnings.length
-            ? (T.restoreWarnings ? T.restoreWarnings(dry.warnings.join('；')) : '注意：' + dry.warnings.join('；'))
+            ? T.restoreWarnings(formatBackupIssues(dry.warnings))
             : '';
-          if (!diffText) {
-            setAuthHint(T.restoreNoChanges || '備份檔與目前設定沒有差異。', 'hint set-ok');
-            return;
-          }
+          if (diffText) {
           const msg = [
             T.restoreConfirm ? T.restoreConfirm(diffText) : '即將套用以下設定變更：\n\n' + diffText + '\n\n確定要覆蓋目前設定嗎？',
             warnText
           ].filter(Boolean).join('\n\n');
-          const answer = await window.api.ui.confirm(msg, {
-            okText: T.restoreSettings || '讀取備份',
-            cancelText: T.cancel || '取消'
+          const ok = await window.CW.dialog.confirm(msg, {
+            okText: T.restoreSettings || 'Restore backup',
+            cancelText: T.cancel || 'Cancel'
           });
-          if (!answer.ok) return;
+          if (!ok) return;
           const r = await window.api.settings.importFile({ apply: true, path: dry.path });
           if (r && r.ok) {
             s = r.settings;
@@ -2008,6 +2387,7 @@ window.CW.settings = (function () {
             await open(opts);
           } else if (r && r.error) {
             setAuthHint(T.readFailed + '：' + r.error, 'hint set-bad');
+          }
           }
         } catch (err) {
           setAuthHint(T.readFailed + '：' + String(err.message || err), 'hint set-bad');
@@ -2019,6 +2399,7 @@ window.CW.settings = (function () {
         h('div', { class: 'modal-body' }, tabsBar, paneWrap),
         h('div', { class: 'modal-actions' },
           authEl,
+          hkStatusConflictEl,
           btnBackup, btnRestore, btnCancel, btnDone));
       mask = h('div', { class: 'modal-mask' }, modal);
       mask.addEventListener('mousedown', (e) => {

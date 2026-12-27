@@ -15,6 +15,8 @@ window.CW.api = (function () {
     localDir: '',
     localFile: '',
     localConfigured: false,
+    localEnabled: false,
+    icsSources: [],
     lastSync: null,
     rangeCache: new Map(),  // key -> events
     rangeRequestSeq: 0
@@ -37,6 +39,8 @@ window.CW.api = (function () {
     store.icsConfigured = Boolean(st && st.icsConfigured);
     store.localDir = (st && st.localDir) || '';
     store.localConfigured = Boolean(st && st.localConfigured);
+    store.localEnabled = Boolean(st && st.localEnabled);
+    store.icsSources = Array.isArray(st && st.icsSources) ? st.icsSources : [];
     store.googleConnected = Boolean(st && st.connected);
     store.route = resolveRoute(store);
     /* connected 保留原語意（是否有可用來源）；是否已登入 Google 另以 googleConnected 判斷 */
@@ -57,9 +61,16 @@ window.CW.api = (function () {
           }
         } catch { /* keep last known state */ }
       }
-      store.calendars = store.localConfigured
-        ? [{ id: 'local', key: 'local', name: '本地日曆', title: store.localFile, writable: true, selected: true, local: true }]
-        : [];
+      const localCal = {
+        id: 'local', key: 'local', title: store.localFile, writable: true, selected: true, local: true
+      };
+      /* 名稱跟隨目前語系，避免英文介面出現中文行事曆名 */
+      Object.defineProperty(localCal, 'name', {
+        enumerable: true,
+        configurable: true,
+        get: () => (window.CW && window.CW.t && window.CW.t.localCalendar) || '本地日曆'
+      });
+      store.calendars = store.localConfigured ? [localCal] : [];
       return store.calendars;
     }
     if (store.route === 'ics') {
@@ -86,8 +97,11 @@ window.CW.api = (function () {
       const key = ev.key || ev.calendarId;
       return store.calendars.some((c) => (c.key || c.id) === key && c.selected !== false);
     }
-    if (ev.sourceType === 'ics') return store.route === 'ics';
-    if (ev.sourceType === 'local') return store.route === 'local';
+    if (ev.sourceType === 'ics') {
+      if (store.route === 'ics') return true;
+      return store.icsSources.some((src) => src && src.id === ev.icsSourceId && src.enabled !== false && src.showInGoogle === true);
+    }
+    if (ev.sourceType === 'local') return store.route === 'local' || store.localEnabled;
     return true;
   }
 
@@ -243,35 +257,49 @@ window.CW.api = (function () {
   }
 
   async function fetchRange(timeMin, timeMax, maxPages, isCurrent) {
-    if (store.route === 'local') {
-      const res = await window.api.local.list();
-      if (isCurrent && !isCurrent()) return null;
-      store.icsErrors = [];
-      return expandLocalEvents(Array.isArray(res && res.events) ? res.events : [], timeMin, timeMax);
-    }
-    if (store.route === 'ics') {
-      const res = await window.api.ics.sync();
-      if (isCurrent && !isCurrent()) return null;
-      if (Array.isArray(res)) {
-        store.icsErrors = [];
-        return res;
-      }
-      store.icsErrors = Array.isArray(res && res.errors) ? res.errors : [];
-      return Array.isArray(res && res.events) ? res.events : [];
-    }
-    if (store.route !== 'google') return [];
-    const requestSeq = isCurrent ? ++store.rangeRequestSeq : 0;
     const routeAtStart = store.route;
-    if (!store.calendars.length) await loadCalendars();
-    if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
-    const events = (await window.api.gcal.events({
-      timeMin: timeMin.toISOString(),
-      timeMax: timeMax.toISOString(),
-      calendarIds: selectedIds(),
-      maxPages: maxPages || 10
-    })) || [];
-    if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
-    return events;
+    const wantGoogle = routeAtStart === 'google';
+    const wantLocal = routeAtStart === 'local' || (routeAtStart !== 'local' && store.localEnabled);
+    const icsSources = (store.icsSources || []).filter((src) => src && src.enabled !== false
+      && (routeAtStart === 'ics' || src.showInGoogle === true));
+    if (!wantGoogle && !wantLocal && !icsSources.length) return [];
+
+    let requestSeq = 0;
+    if (wantGoogle) {
+      requestSeq = isCurrent ? ++store.rangeRequestSeq : 0;
+      if (!store.calendars.length) await loadCalendars();
+      if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
+    }
+
+    const jobs = [];
+    if (wantGoogle) {
+      jobs.push(window.api.gcal.events({
+        timeMin: timeMin.toISOString(),
+        timeMax: timeMax.toISOString(),
+        calendarIds: selectedIds(),
+        maxPages: maxPages || 10
+      }).then((events) => ({ events: events || [], errors: [] })));
+    }
+    if (icsSources.length) {
+      jobs.push(window.api.ics.sync({ sources: icsSources }).then((res) => {
+        if (Array.isArray(res)) return { events: res, errors: [] };
+        return {
+          events: Array.isArray(res && res.events) ? res.events : [],
+          errors: Array.isArray(res && res.errors) ? res.errors : []
+        };
+      }));
+    }
+    if (wantLocal) {
+      jobs.push(window.api.local.list().then((res) => ({
+        events: expandLocalEvents(Array.isArray(res && res.events) ? res.events : [], timeMin, timeMax),
+        errors: []
+      })));
+    }
+
+    const results = await Promise.all(jobs);
+    if (isCurrent && (!isCurrent() || store.route !== routeAtStart)) return null;
+    store.icsErrors = results.flatMap((r) => r.errors || []);
+    return results.flatMap((r) => r.events || []);
   }
 
   /* 載入目前檢視範圍 */
@@ -376,7 +404,7 @@ window.CW.api = (function () {
   }
 
   async function update(payload) {
-    if (store.route === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
+    if (store.route === 'ics' || (payload && payload.calendarId === 'ics')) throw new Error('此行事曆為唯讀，無法寫入');
     const patch = normalizeWriteBody(payload && payload.patch);
     if (store.route === 'local' || (payload && payload.calendarId === 'local')) {
       return window.api.local.save({ eventId: payload.eventId, body: patch });
@@ -390,7 +418,7 @@ window.CW.api = (function () {
   }
 
   async function remove(payload) {
-    if (store.route === 'ics') throw new Error('此行事曆為唯讀，無法寫入');
+    if (store.route === 'ics' || (payload && payload.calendarId === 'ics')) throw new Error('此行事曆為唯讀，無法寫入');
     if (store.route === 'local' || (payload && payload.calendarId === 'local')) {
       return window.api.local.remove({ eventId: payload.eventId });
     }

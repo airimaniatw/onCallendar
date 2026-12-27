@@ -7,13 +7,8 @@ contextBridge.exposeInMainWorld('api', {
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     save: (patch) => ipcRenderer.invoke('settings:save', patch),
-    exportFile: () => ipcRenderer.invoke('settings:exportFile'),
+    exportFile: (payload) => ipcRenderer.invoke('settings:exportFile', payload),
     importFile: (payload) => ipcRenderer.invoke('settings:importFile', payload)
-  },
-
-  ui: {
-    confirm: (message, options = {}) => ipcRenderer.invoke('dialog:confirm', { ...options, message }),
-    alert: (message, options = {}) => ipcRenderer.invoke('dialog:alert', { ...options, message })
   },
 
   auth: {
@@ -75,6 +70,9 @@ contextBridge.exposeInMainWorld('api', {
     setBounds: (b) => ipcRenderer.invoke('win:setBounds', b),
     getBounds: () => ipcRenderer.invoke('win:getBounds'),
     alwaysOnTop: (flag) => ipcRenderer.invoke('win:alwaysOnTop', flag),
+    raiseOnce: () => ipcRenderer.invoke('win:raise-once'),
+    /* Esc 兩段式：釘選中先掉釘，未釘選則下沉 */
+    escUnpin: () => ipcRenderer.invoke('win:esc-unpin'),
     onTheme: (cb) => ipcRenderer.on('app:theme', (_e, theme) => cb(theme)),
     setDesktopSize: (flag) => ipcRenderer.invoke('win:setDesktopSize', flag),
     displays: () => ipcRenderer.invoke('win:displays'),
@@ -88,7 +86,8 @@ contextBridge.exposeInMainWorld('api', {
 
   hotkey: {
     set: (accelerator) => ipcRenderer.invoke('hotkey:set', accelerator),
-    setAll: (map) => ipcRenderer.invoke('hotkey:setAll', map)
+    setAll: (map) => ipcRenderer.invoke('hotkey:setAll', map),
+    setOne: (payload) => ipcRenderer.invoke('hotkey:setOne', payload)
   },
 
   tray: {

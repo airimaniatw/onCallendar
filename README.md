@@ -120,21 +120,26 @@ Release 提供兩種包，依需求選一種即可：
 ### 安全邊界
 
 * 原始碼開源可檢視，設定與權杖存放於本機（`onCallendar.json`、`local.ics`、`config.local.json`、`settings.local.json` 與權杖檔已列入 `.gitignore`，打包與原始碼包均不納入）。
-* 採本機端 OAuth PKCE 搭配自填 ID，不經過第三方中繼伺服器代收帳密。
-* 匯出的備份檔若含帳號、權杖或私密訂閱網址，視同敏感資料保存，勿公開分享。
+* 採本機端 OAuth PKCE 搭配自填 Client ID，不經過第三方中繼伺服器代收帳密。
+* 匯出備份可選擇是否納入 Client Secret（納入時以 AES-256-GCM 加密封存）；若含帳號、權杖或私密訂閱網址，仍視同敏感資料保存，勿公開分享。
 
 ### 登入方式
 
-1. 到 Google Cloud Console 建立「桌面應用程式」OAuth 用戶端並啟用 Google Calendar API。
-2. 在設定 → 帳號填入 **OAuth 用戶端 ID**（有需要時再填 **OAuth 用戶端密碼**，桌面端優先走 PKCE）。
-3. 按連線完成授權即可；不熟 OAuth 者也可先用 ICS 或本機日曆。
+1. 到 [Google Cloud Console](https://console.cloud.google.com/apis/credentials) 建立「桌面應用程式」OAuth 用戶端並啟用 Google Calendar API。
+2. 在「設定 → 帳號」填入 **OAuth Client ID**（無申請可免填 **Client Secret (optional)**），先按 **儲存** 再按連線完成授權。
+3. 不熟 OAuth 者也可先用 ICS 或本機日曆（`local.ics` 會記住先前指定的顏色）。
 
 ### 已知限制
 
-* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境或封鎖 `winget` 的機器請改用 `onCallendar 1.1.0.exe`。
+* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境的機器請改用對應版本可攜執行檔（例如 `onCallendar 1.1.2.exe` 或最新 Release）。
 * 不支援直接拖曳調整事件時長（尚未定出不易誤觸的互動與防呆機制）。
 * 不提供 Google 原生未支援的「活動釘選」屬性。
-* 工具列僅支援呼叫不獨立隱藏；圖片 OCR 僅支援 Windows 系統 OCR；搜尋區間越大耗時越長。
+* 工具列僅支援呼叫，不提供獨立隱藏。
+* 圖片 OCR 僅支援 Windows 系統 OCR；搜尋區間越大，查詢耗時越長。
+* 外部視窗持有焦點時，滑鼠移入或貼邊上浮不會搶焦點；`Esc` 若無作用（例如滿版狀態），請先點擊視窗。
+* 掉釘後有短暫冷卻期，期間再次觸發邊緣或滑入可能暫不生效。
+* 系統匣圖示於部分 Windows 環境仍可能受通知區域快取影響而進入收藏區；備份存檔時的原生覆蓋確認框屬 OS 層限制，無法套用應用程式主題。
+* 含 `Client Secret` 的備份採跨機 `AES-256-GCM` 封存以防隨手檢視，但不等同高強度密鑰管理，仍應妥善保存。
 
 MIT License（[授權條款](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file)）
 
@@ -252,21 +257,26 @@ Built with Electron plus JavaScript/HTML/CSS (decoupled main process, preload br
 
 ### Security Boundaries
 
-* Open-source and auditable; settings and tokens stay local (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files are in `.gitignore` and excluded from builds and source archives).
-* Local OAuth PKCE with user-supplied client IDs—no third-party relay server handles credentials.
-* Treat exported backups as sensitive if they contain accounts, tokens, or private subscription URLs; do not share publicly.
+* Source code is open and inspectable; settings and tokens are stored locally (`onCallendar.json`, `local.ics`, `config.local.json`, `settings.local.json`, and token files are listed in `.gitignore` and excluded from builds and source archives).
+* Uses local OAuth PKCE with a self-supplied Client ID, with no third-party relay server handling credentials.
+* Exported backups can optionally include the Client Secret (encrypted at rest with AES-256-GCM when included); treat any backup containing accounts, tokens, or private subscription URLs as sensitive data and do not share publicly.
 
-### Sign-In
+### Sign-in Guide
 
-1. Create a **Desktop app** OAuth client in Google Cloud Console and enable the Google Calendar API.
-2. Under **Settings → Accounts**, enter your **OAuth Client ID** (and **OAuth Client Secret** only if needed; desktop flows prefer PKCE).
-3. Click connect to authorize—or start with ICS or local calendars if you prefer to skip OAuth.
+1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create a **Desktop app** OAuth client, and enable the Google Calendar API.
+2. In **Settings → Accounts**, enter your **OAuth Client ID** (**Client Secret (optional)** can be left blank if not used), click **Save**, then click **Connect** to authorize.
+3. If you prefer not to use OAuth, you can start with ICS or the local calendar (`local.ics` remembers previously assigned colors).
 
 ### Known Limitations
 
-* Source archives (`.7z`) require Node.js, network access, and `npm install` on first run; use `onCallendar 1.1.0.exe` on locked-down machines or where `winget` is blocked.
-* Direct drag-to-resize event duration is not supported yet (interaction and guardrails are still TBD).
-* No "pin event" property, as Google Calendar does not support it natively.
-* The toolbar only supports toggle/reveal rather than independent hiding; image OCR is Windows-only; wider search ranges take longer.
+* Source archives (`.7z`) require Node.js, network access, and `npm install` on first run; on machines without a development environment, use the matching portable build (for example, `onCallendar 1.1.2.exe` or the latest release).
+* Dragging events to resize their duration is not supported yet (an accidental-edit guard and interaction spec are still pending).
+* Event pinning is not available because Google Calendar does not natively support it.
+* The toolbar can only be summoned, not hidden independently.
+* Image OCR relies on Windows system OCR; wider search ranges take longer to query.
+* When an external window holds focus, hover or edge-snap reveal will not steal focus; if `Esc` does not respond (for example, in full-screen mode), click inside the window first.
+* After unpinning, a short cooldown applies, during which re-triggering via edge or hover may be temporarily ignored.
+* On some Windows setups, the system tray icon may still move into the overflow area due to notification-area caching; native overwrite confirmation dialogs during backup saves are an OS-level limitation and cannot adopt the app theme.
+* Backups that include a `Client Secret` use cross-machine AES-256-GCM packaging to deter casual viewing rather than high-assurance key management, so store them carefully.
 
 MIT License ([License](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file))

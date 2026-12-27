@@ -17,6 +17,12 @@ window.CW.parser = (function () {
     return CN_NUM[s] !== undefined ? CN_NUM[s] : NaN;
   }
 
+  /* 未解析出標題時的預設值，跟隨目前語系 */
+  function defaultEventTitle() {
+    const t = (typeof window !== 'undefined' && window.CW && window.CW.t) || null;
+    return (t && t.defaultEventTitle) || '新行程';
+  }
+
   function addDays(d, n) {
     const x = new Date(d);
     x.setDate(x.getDate() + n);
@@ -818,7 +824,7 @@ window.CW.parser = (function () {
     /* 只有單一時間時，預設結束時間為開始時間加 60 分鐘。 */
     if (!allDay && startTime && !endTime) endTime = addMinutes(startTime, 60);
     return {
-      title: titleNotes.title || (inline && inline.title) || '新行程',
+      title: titleNotes.title || (inline && inline.title) || defaultEventTitle(),
       date: startDate,
       startDate,
       endDate: dateRange.matched ? (dateRange.endDate || startDate) : null,
