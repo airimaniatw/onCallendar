@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('api', {
     getEvent: (payload) => ipcRenderer.invoke('gcal:event:get', payload),
     createEvent: (payload) => ipcRenderer.invoke('gcal:event:create', payload),
     updateEvent: (payload) => ipcRenderer.invoke('gcal:event:update', payload),
+    moveEvent: (payload) => ipcRenderer.invoke('gcal:event:move', payload),
     deleteEvent: (payload) => ipcRenderer.invoke('gcal:event:delete', payload)
   },
 

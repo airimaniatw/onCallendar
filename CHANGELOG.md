@@ -2,6 +2,29 @@
 
 All notable changes to **onCallendar** are documented in this file.
 
+## [1.1.3] - 2026-12-28
+
+<details>
+<summary>繁體中文</summary>
+
+- 修正 Google 授權過期或被撤銷時產生的渲染問題，多來源載入改為部分失敗不中斷。
+- 修正 Google 日曆事件顏色一致性問題
+- 剪貼簿匯入行為改為直接帶入編輯器。
+- 調整設定頁版面與提示文案內容。
+
+</details>
+
+<details>
+<summary>English</summary>
+
+- Fixed rendering failures on expired or revoked Google auth, with partial-failure tolerance for multi-source loads.
+- Fixed Google Calendar event color consistency and cross-calendar moves.
+- Clipboard import now opens the editor directly.
+- Refined settings layout and tooltip/prompt copy.
+
+</details>
+
+
 ## [1.1.2] - 2026-12-27
 
 <details>

@@ -131,7 +131,7 @@ Release 提供兩種包，依需求選一種即可：
 
 ### 已知限制
 
-* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境的機器請改用對應版本可攜執行檔（例如 `onCallendar 1.1.2.exe` 或最新 Release）。
+* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境的機器請改用對應版本可攜執行檔（例如 `onCallendar 1.1.3.exe` 或最新 Release）。
 * 不支援直接拖曳調整事件時長（尚未定出不易誤觸的互動與防呆機制）。
 * 不提供 Google 原生未支援的「活動釘選」屬性。
 * 工具列僅支援呼叫，不提供獨立隱藏。
@@ -140,6 +140,14 @@ Release 提供兩種包，依需求選一種即可：
 * 掉釘後有短暫冷卻期，期間再次觸發邊緣或滑入可能暫不生效。
 * 系統匣圖示於部分 Windows 環境仍可能受通知區域快取影響而進入收藏區；備份存檔時的原生覆蓋確認框屬 OS 層限制，無法套用應用程式主題。
 * 含 `Client Secret` 的備份採跨機 `AES-256-GCM` 封存以防隨手檢視，但不等同高強度密鑰管理，仍應妥善保存。
+
+
+### 已知問題與排除方法
+
+- **現象**：啟動時若遇到 Google OAuth 憑證過期或被撤銷，主畫面可能渲染失敗。
+- **排除**：進入 **設定** 停用 Google 來源或重新授權 Google 帳號（亦可先從備份還原設定後再重新授權）。
+- **修正**：1.1.3 起會顯示授權失效提示，不再中斷主畫面；請重新授權以恢復 Google 來源。
+
 
 MIT License（[授權條款](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file)）
 
@@ -278,5 +286,13 @@ Built with Electron plus JavaScript/HTML/CSS (decoupled main process, preload br
 * After unpinning, a short cooldown applies, during which re-triggering via edge or hover may be temporarily ignored.
 * On some Windows setups, the system tray icon may still move into the overflow area due to notification-area caching; native overwrite confirmation dialogs during backup saves are an OS-level limitation and cannot adopt the app theme.
 * Backups that include a `Client Secret` use cross-machine AES-256-GCM packaging to deter casual viewing rather than high-assurance key management, so store them carefully.
+
+
+### Known Issues & Workarounds
+
+- **Symptom**: On startup, if Google OAuth credentials are expired or revoked, the main view may fail to render.
+- **Workaround**: Open **Settings** to disable the Google source or reauthorize your Google account (restoring from a backup first may also help before reauthorizing).
+- **Fix**: Starting with 1.1.3, an authorization-expired notice is shown instead of interrupting the main view; reauthorize to restore the Google source.
+
 
 MIT License ([License](https://github.com/airimaniatw/onCallendar/tree/main?tab=MIT-1-ov-file))

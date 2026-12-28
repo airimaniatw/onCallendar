@@ -673,6 +673,7 @@ window.CW.editor = (function () {
       calendarId: ev ? (ev.key || ev.calendarId) : (defaultCal ? (defaultCal.key || defaultCal.id) : ''),
       /* 事件層級顏色：預設取目前選定行事曆的預設色；只影響此事件（或此及後續），不回寫行事曆母體 */
       color: ev && ev.color ? String(ev.color) : (defaultCal && defaultCal.color ? String(defaultCal.color) : '#5B9DD9'),
+      colorTouched: false,
       freq: repeat ? repeat.freq : 'none',
       interval: repeat ? repeat.interval : 1,
       byDay: repeat ? repeat.byDay.slice() : [],
@@ -760,6 +761,7 @@ window.CW.editor = (function () {
       colorNotice = colorNoticeFor(state.color);
       refreshStatus();
       PK.colorPicker(colorBtn, state.color || '#5B9DD9', (v) => {
+        state.colorTouched = true;
         state.color = String(v || '').toUpperCase();
         const val = colorBtn.querySelector('.val');
         if (val) val.textContent = state.color;
@@ -918,6 +920,12 @@ window.CW.editor = (function () {
         })), state.calendarId, (v) => {
           state.calendarId = v;
           const hit = calendars.find((c) => (c.key || c.id) === v);
+          if (!state.colorTouched) {
+            state.color = (hit && hit.color) ? String(hit.color).toUpperCase() : '#5B9DD9';
+            const swatchVal = colorBtn.querySelector('.val');
+            if (swatchVal) swatchVal.textContent = state.color;
+            colorBtn.style.setProperty('--swatch', state.color);
+          }
           calBtn.querySelector('.val').textContent = hit ? calLabel(hit) : v;
           markDirty();
           syncReadOnly();
@@ -2016,9 +2024,11 @@ window.CW.editor = (function () {
         mode,
         event: ev,
         values: state,
-        body: toBody(state, { includeRecurrence: saveScope !== 'instance' }),
+        targetCalendarId: state.calendarId,
+        body: toBody(state, { includeRecurrence: saveScope !== 'instance', includeColor: mode === 'create' || Boolean(state.colorTouched) }),
         saveScope,
         recurrenceTouched: Boolean(state.recurrenceTouched),
+        colorPicked: Boolean(state.colorTouched),
         fromCopy: Boolean(opts.copyMode)
       });
     });
@@ -2130,6 +2140,7 @@ window.CW.editor = (function () {
     };
     /* 事件顏色只隨事件本身寫入，不改動行事曆母體預設色 */
     if (v.color) body.color = String(v.color).toUpperCase();
+    if (opts.includeColor === false) delete body.color;
 
     if (v.allDay) {
       /* PATCH 對 start/end 是合併語意，必須顯式清掉舊的 dateTime/timeZone，否則會同時存在 date 與 dateTime */
@@ -2260,6 +2271,43 @@ window.CW.editor = (function () {
       }
     });
 
+    const jumpToEditor = (text) => {
+      let r;
+      try {
+        r = P.parse(text);
+      } catch (err) {
+        console.error('[import] parse failed', err);
+        setStep('parse');
+        status.textContent = (T.importFailed || '加入行程失敗：') + 'IMPORT_PARSE_FAILED';
+        return;
+      }
+      /* 解析成功：直接進入新增事件編輯器，原文放備註，其餘欄位預填 */
+      const startDate = r.startDate || r.date || DU.ymd(new Date());
+      const endDate = (r.endDate && r.endDate >= startDate) ? r.endDate : startDate;
+      const allDay = !r.startTime || Boolean(r.allDay);
+      const startAt = allDay ? startDate : `${startDate}T${r.startTime}:00`;
+      const endAt = allDay
+        ? DU.ymd(DU.addDays(DU.parseYmd(endDate), 1))
+        : `${endDate}T${(r.endTime || r.startTime)}:00`;
+      closeModal();
+      openEvent({
+        mode: 'create',
+        calendars,
+        event: {
+          title: r.title || '',
+          allDay,
+          start: startAt,
+          end: endAt,
+          location: r.location || '',
+          description: text,
+          recurrence: null,
+          reminders: { useDefault: false, overrides: [] }
+        },
+        notice: (r.warnings && r.warnings.length) ? r.warnings.join('；') : '',
+        onDone: opts.onDone
+      });
+    };
+
     btnParse.addEventListener('click', () => {
       const text = (ta.value || '').trim();
       if (!text) {
@@ -2267,19 +2315,7 @@ window.CW.editor = (function () {
         status.textContent = T.importEmpty;
         return;
       }
-      try {
-        const r = P.parse(text);
-        built.fill(r);
-        pv.style.display = '';
-        setStep('add');
-        status.textContent = r.warnings.length
-          ? r.warnings.join('；')
-          : (T.importParsed || '已辨識，請核對後加入行程。');
-      } catch (err) {
-        console.error('[import] parse failed', err);
-        setStep('parse');
-        status.textContent = (T.importFailed || '加入行程失敗：') + 'IMPORT_PARSE_FAILED';
-      }
+      jumpToEditor(text);
     });
 
     btnCancel.addEventListener('click', () => { closeModal(); opts.onDone && opts.onDone(null); });

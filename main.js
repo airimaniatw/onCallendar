@@ -2000,6 +2000,17 @@ function rememberLocalColor(calendarId, eventId, hex) {
   saveSettings({ eventColorOverrides: map });
 }
 
+/* 清除本機覆寫色：事件改回跟隨日曆母體顏色時使用 */
+function forgetLocalColor(calendarId, eventId) {
+  if (!eventId) return;
+  const s = loadSettings();
+  const map = s.eventColorOverrides && typeof s.eventColorOverrides === 'object' ? { ...s.eventColorOverrides } : {};
+  const key = calendarId + '::' + eventId;
+  if (!Object.prototype.hasOwnProperty.call(map, key)) return;
+  delete map[key];
+  saveSettings({ eventColorOverrides: map });
+}
+
 function normalizeEvent(raw, calendarId, color, accountId, localColor) {
   const start = raw.start || {};
   const end = raw.end || {};
@@ -2827,7 +2838,22 @@ ipcMain.handle('gcal:event:update', async (_e, { calendarId, eventId, patch, acc
     body: JSON.stringify(googleEventBody(patch))
   }, t.accountId);
   rememberLocalColor(t.calId, raw.id, patch && patch.color);
+  if (patch && (patch.colorId === null || patch.colorId === '')) forgetLocalColor(t.calId, raw.id);
   return normalizeEvent(raw, t.calId, colorOf(calendarId), t.accountId, localColorOf(t.calId, raw.id));
+});
+
+/* 跨行事曆移動：Google 僅支援同一帳號內 move，跨帳號由前端改用建立＋刪除 */
+ipcMain.handle('gcal:event:move', async (_e, { calendarId, eventId, destination, accountId }) => {
+  const t = resolveTarget(calendarId, accountId);
+  const d = resolveTarget(destination, accountId);
+  const raw = await gfetch(
+    `/calendars/${encodeURIComponent(t.calId)}/events/${encodeURIComponent(eventId)}/move?destination=${encodeURIComponent(d.calId)}`,
+    { method: 'POST' },
+    t.accountId
+  );
+  /* 换日历后本机显示跟随新日历母体颜色；未手动选过色时写入本地覆写表 */
+  if (!localColorOf(d.calId, raw.id)) rememberLocalColor(d.calId, raw.id, colorOf(destination));
+  return normalizeEvent(raw, d.calId, colorOf(destination), t.accountId, localColorOf(d.calId, raw.id));
 });
 
 ipcMain.handle('calendar:pick-ics', async (event) => {

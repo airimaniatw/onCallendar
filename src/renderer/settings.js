@@ -738,7 +738,7 @@ window.CW.settings = (function () {
         }
       }
       ZONES.forEach(([key, text]) => {
-        const b = h('button', { class: 'zone-btn', type: 'button', 'data-help': '可多選要啟用的邊緣或角落方位；中間格「不啟用」與其他方位互斥' },
+        const b = h('button', { class: 'zone-btn', type: 'button', 'data-help': T.zoneHelp },
           h('span', { text }),
           h('span', { class: 'zone-mark', text: '' }));
         b.addEventListener('click', async () => {
@@ -824,22 +824,23 @@ window.CW.settings = (function () {
           legacyRevealHint,
           h('div', { class: 'cue-checks' }, revealModsPrefix, chkRevealCtrl, chkRevealAlt),
           modHint,
-          h('div', { class: 'field cue-two-col', 'data-help': T.cueHelp },
-            h('div', { class: 'cue-two-col-item' },
+          h('div', { class: 'field cue-two-col' },
+            h('div', { class: 'cue-two-col-item', 'data-help': T.cueHelpDwell },
               h('label', { text: T.dwellLabel }),
               dwellInput),
-            h('div', { class: 'cue-two-col-item' },
+            h('div', { class: 'cue-two-col-item', 'data-help': T.cueHelpDistance },
               h('label', { text: T.edgeSizeLabel }),
               edgeSize)),
-          h('div', { class: 'field cue-inline', 'data-help': T.cueHelp2 },
-            h('div', { class: 'cue-inline-item' },
+          h('div', { class: 'field cue-inline' },
+            h('div', { class: 'cue-inline-item', 'data-help': T.cueColorHelp },
               h('label', { text: T.cueColorLabel }),
               cueColor),
-            h('div', { class: 'cue-inline-item' },
+            h('div', { class: 'cue-inline-item', 'data-help': T.cueOpacityHelp },
               h('label', { text: T.cueOpacityLabel }),
               cueOpacity)),
-          h('div', { class: 'section-title', text: T.zoneTitle }),
-          zoneGrid,
+          h('div', { class: 'field zone-field' },
+            h('label', { text: T.zoneTitle }),
+            zoneGrid),
           zoneAlert,
           zoneHint
         )
@@ -887,6 +888,9 @@ window.CW.settings = (function () {
           })
         )
       );
+
+      /* Toolbar 页不显示鼠标悬停说明 */
+      panes.toolbar.querySelectorAll('[data-help]').forEach((el) => el.removeAttribute('data-help'));
 
       /* ================= 熱鍵設定（逐列隔離） ================= */
       const hkStore = {
@@ -1636,7 +1640,7 @@ window.CW.settings = (function () {
           if (failedCount) {
             icsStatus.textContent = `已同步 ${events.length} 個行程，${failedCount} 個來源失敗：${syncErrors.map((e) => e.message).join('；')}`;
             icsStatus.className = 'hint set-bad';
-            setAuthHint(events.length ? (T.statusPartial || '狀態：部分失敗') : (T.statusSyncFailed || '狀態：同步失敗'), 'hint set-bad');
+            setAuthHint(events.length ? (T.statusPartial || '狀態：部分失敗') : (T.statusSyncFailedLabel || '狀態：同步失敗'), 'hint set-bad');
           } else {
             icsStatus.textContent = `已同步 ${events.length} 個行程。`;
             icsStatus.className = 'hint set-ok';
@@ -2275,7 +2279,7 @@ window.CW.settings = (function () {
         : (auth.sourceType === 'ics' && !hasUsableIcsSource)
           ? T.statusNoIcsSource
           : (auth.sourceType === 'ics' && lastIcsErrors.length)
-            ? (hasIcsEvents ? T.statusPartial : T.statusSyncFailed)
+            ? (hasIcsEvents ? T.statusPartial : T.statusSyncFailedLabel)
             : ((auth.connected || auth.icsConfigured) ? T.statusConnected : T.statusDisconnected);
       authEl = h('span', { class: 'hint', id: 'set-auth', text: authStatusText });
       hkStatusConflictEl = h('span', {

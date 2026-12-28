@@ -1924,7 +1924,7 @@ textarea { min-height: 72px; }
 }
 /* 設定頁左右留白對稱，捲軸不再頂到邊 */
 .modal.settings .modal-body {
-  padding: 10px 16px 6px;
+  padding: 10px 0 6px 16px;
 }
 .modal.settings .set-pane { padding-right: 0; }
 
@@ -2944,7 +2944,7 @@ select,
   outline: none;
 }
 .modal.settings .set-tabs {
-  padding: 1px 1px 0;
+  padding: 1px 16px 0 1px;
 }
 .modal.settings .set-tab:focus-visible,
 .modal.settings .set-pane:focus-visible,
@@ -2986,7 +2986,7 @@ select,
 .modal.settings .set-col > .section-title { margin: 12px 0 6px; }
 .modal.settings .hint { line-height: 1.5; }
 .modal.settings .check-line { padding: 2px 0; }
-.modal.settings .modal-actions { flex-wrap: nowrap; padding: 8px 12px; }
+.modal.settings .modal-actions { flex-wrap: nowrap; padding: 8px 12px 7px; }
 .modal.settings .modal-actions .hint {
   flex: 1 1 auto;
   min-width: 0;
@@ -3156,11 +3156,15 @@ select,
 }
 .pinning-pane .zone-alert {
   margin: 2px 0 4px;
-  padding: 5px 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .pinning-pane .zone-alert-title {
   margin-bottom: 0;
   font-size: 0.9em;
+  font-weight: 400;
+  color: var(--danger-2);
 }
 .pinning-pane .zone-alert-body:empty {
   display: none;
@@ -3204,7 +3208,7 @@ select,
 
 /* ===== 熱鍵、釘選與環境偵測頁：壓縮底部留白與行距，避免微幅捲軸 ===== */
 .modal.settings .set-pane { padding-bottom: 4px; }
-.modal.settings .set-cols { padding-bottom: 4px; }
+.modal.settings .set-cols { padding: 0 16px 4px 0; }
 .hotkey-pane .set-col .field,
 .pinning-pane .set-col .field { margin-bottom: 4px; }
 .hotkey-pane .hotkey-row { margin-bottom: 4px; }
@@ -4565,4 +4569,15 @@ html[lang] .modal.editor-modal .ed-repeat .rep-line-days > .rep-lbl {
 .oauth-actions-row { margin-top: 6px; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 760px) {
   .modal.settings .modal-actions { flex-wrap: wrap; }
+}
+
+/* 預留兩行說明文字高度，避免 hover 說明換行時底欄跳動 */
+.modal.settings .modal-actions #set-auth {
+  min-height: 2.9em;
+}
+
+/* Align the OCR language row with the left edge of the settings column. */
+.env-detail.env-detail-langs {
+  grid-column: 1 / -1;
+  justify-self: stretch;
 }

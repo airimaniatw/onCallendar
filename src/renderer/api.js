@@ -265,14 +265,18 @@ window.CW.api = (function () {
     if (!wantGoogle && !wantLocal && !icsSources.length) return [];
 
     let requestSeq = 0;
+    let calendarLoadError = '';
     if (wantGoogle) {
       requestSeq = isCurrent ? ++store.rangeRequestSeq : 0;
-      if (!store.calendars.length) await loadCalendars();
+      if (!store.calendars.length) {
+        try { await loadCalendars(); }
+        catch (e) { calendarLoadError = String((e && (e.message || e)) || 'CALENDAR_LOAD_FAILED'); }
+      }
       if (isCurrent && (!isCurrent() || requestSeq !== store.rangeRequestSeq || store.route !== routeAtStart)) return null;
     }
 
     const jobs = [];
-    if (wantGoogle) {
+    if (wantGoogle && !calendarLoadError) {
       jobs.push(window.api.gcal.events({
         timeMin: timeMin.toISOString(),
         timeMax: timeMax.toISOString(),
@@ -296,10 +300,26 @@ window.CW.api = (function () {
       })));
     }
 
-    const results = await Promise.all(jobs);
+    const results = await Promise.allSettled(jobs);
     if (isCurrent && (!isCurrent() || store.route !== routeAtStart)) return null;
-    store.icsErrors = results.flatMap((r) => r.errors || []);
-    return results.flatMap((r) => r.events || []);
+    const errors = calendarLoadError ? [{ message: calendarLoadError }] : [];
+    const events = [];
+    results.forEach((r) => {
+      if (r.status === 'fulfilled') {
+        const v = r.value || {};
+        if (Array.isArray(v.errors)) errors.push(...v.errors);
+        if (Array.isArray(v.events)) events.push(...v.events);
+      } else {
+        const reason = r.reason;
+        errors.push({ message: String((reason && (reason.message || reason)) || 'SOURCE_FAILED') });
+      }
+    });
+    store.icsErrors = errors;
+    if (!events.length && errors.length) {
+      const first = errors[0];
+      throw new Error(String((first && first.message) || first));
+    }
+    return events;
   }
 
   /* 載入目前檢視範圍 */
@@ -429,6 +449,21 @@ window.CW.api = (function () {
     });
   }
 
+  async function moveEvent(payload) {
+    if (store.route === 'ics' || (payload && (payload.calendarId === 'ics' || payload.destination === 'ics'))) {
+      throw new Error('此行事曆為唯讀，無法寫入');
+    }
+    if (store.route === 'local' || (payload && (payload.calendarId === 'local' || payload.destination === 'local'))) {
+      throw new Error('此行程不支援變更行事曆');
+    }
+    return window.api.gcal.moveEvent({
+      calendarId: payload.calendarId,
+      destination: payload.destination,
+      accountId: payload.accountId,
+      eventId: payload.eventId
+    });
+  }
+
   async function getOne(payload) {
     if (store.route === 'local') {
       return store.events.find((ev) => ev.id === payload.eventId) || null;
@@ -443,6 +478,6 @@ window.CW.api = (function () {
   return {
     store, refreshStatus, loadCalendars, selectedIds, buildIndex,
     loadEvents, searchEvents, rangeBounds, clearRangeCache,
-    create, update, remove, getOne
+    create, update, remove, moveEvent, getOne
   };
 })();

@@ -62,6 +62,11 @@
     return key === 'statusSyncFailed' || /Failed/.test(key);
   }
 
+  function isAuthExpiredError(err) {
+    const m = String((err && (err.message || err)) || '');
+    return /Token has been expired or revoked|invalid_grant|Unauthorized|\b401\b/i.test(m);
+  }
+
   function setSyncHint(key, ...args) {
     state.syncHint = { key: key || '', args };
     renderStatus();
@@ -913,9 +918,9 @@
       /* 寫入失敗可能與本次載入並行發生；不可用「已同步」蓋掉失敗提示。 */
       if (pinnedFailure || state.statusVersion !== statusVersionAtStart) return;
       const errs = Array.isArray(API.store.icsErrors) ? API.store.icsErrors : [];
-      if (API.store.sourceType === 'ics' && errs.length) {
+      if (errs.length) {
         setStatus('statusSyncedWithErrors', API.store.events.length, errs.length);
-        setSyncHintText(errs.map((e) => e.message).join('；'));
+        setSyncHintText(errs.map((e) => (e && e.message) ? e.message : String(e)).join('；'));
       } else {
         setStatus('statusSynced', API.store.events.length);
         setSyncHint(API.store.route === 'ics'
@@ -926,7 +931,14 @@
       }
     } catch (err) {
       if (!isCurrentLoad()) return;
-      setStatus('statusSyncFailed', String(err.message || err));
+      const msg = String(err.message || err);
+      if (isAuthExpiredError(err)) {
+        setStatus('statusAuthExpired');
+        setSyncHintText('');
+      } else {
+        setStatus('statusSyncFailed', msg);
+      }
+      render();
     }
   }
 
@@ -1000,7 +1012,7 @@
           if (result.action === 'delete') await doDelete(ev, result.deleteScope || 'series');
           else if (result.action === 'save') {
             if (result.mode === 'create') await doCreate(result, result.fromCopy ? 'copiedEvent' : 'created');
-            else await doUpdate(ev, result.body, result.saveScope || 'all', result.recurrenceTouched);
+            else await doUpdate(ev, result.body, result.saveScope || 'all', result.recurrenceTouched, result.targetCalendarId, result.colorPicked);
           }
         }
       });
@@ -1085,10 +1097,29 @@
     }
   }
 
-  async function doUpdate(ev, body, saveScope = 'all', recurrenceTouched = false) {
+  async function doUpdate(ev, body, saveScope = 'all', recurrenceTouched = false, targetCalendarId = '', colorPicked = false) {
     try {
-      const calendarId = ev.key || ev.calendarId;
+      let calendarId = ev.key || ev.calendarId;
       const targetId = ev.id;
+      const destCalendarId = String(targetCalendarId || '').trim();
+      let movedFrom = '';
+      if (destCalendarId && calendarId && destCalendarId !== calendarId) {
+        const srcAccount = String(calendarId).includes('::') ? String(calendarId).split('::')[0] : '';
+        const destAccount = String(destCalendarId).includes('::') ? String(destCalendarId).split('::')[0] : '';
+        if (ev.sourceType === 'google' && !ev.recurringEventId) {
+          await API.moveEvent({
+            calendarId,
+            eventId: ev.id,
+            destination: destCalendarId,
+            accountId: ev.accountId
+          });
+          movedFrom = calendarId;
+          calendarId = destCalendarId;
+        } else {
+          setStatusText(T.moveUnsupported || '此行程不支援變更行事曆');
+          return { ok: false };
+        }
+      }
       const uid = ev.uid || String(ev.recurringEventId || '').split('::')[0];
       const originalRecurrence = Array.isArray(ev.recurrence)
         ? ev.recurrence.slice()
@@ -1327,7 +1358,13 @@
       const updateId = resolveMutationEventId(ev, effectiveSaveScope, targetId, 'all');
       let updated;
       try {
-        updated = await API.update({ calendarId, accountId: ev.accountId, eventId: updateId, patch: body });
+        let updatePatch = body;
+        if (movedFrom && !colorPicked) {
+          /* Google 不接受空 colorId；不传该字段即保留原色，界面再按新日历色显示 */
+          updatePatch = { ...body };
+          delete updatePatch.colorId;
+        }
+        updated = await API.update({ calendarId, accountId: ev.accountId, eventId: updateId, patch: updatePatch });
         assertApiOk(updated, T.saveFailed ? T.saveFailed('') : '');
       } catch (updateErr) {
         const m = String(updateErr.message || updateErr);
@@ -1361,6 +1398,10 @@
         afterEvent.end = updatedSeriesEnd || String(ev.masterEnd || ev.end || '');
         afterEvent.allDay = /^\d{4}-\d{2}-\d{2}$/.test(afterEvent.start);
       }
+      if (movedFrom) {
+        afterEvent.key = calendarId;
+        afterEvent.calendarId = String(calendarId).split('::').pop();
+      }
       const localAfter = ev.sourceType === 'local' ? [localEventSnapshot(afterEvent, uid, afterEvent.recurrence)] : null;
       const action = {
         key: eventActionKey(ev, targetId),
@@ -1369,10 +1410,16 @@
         after: localAfter,
         run: async () => {
           if (ev.sourceType === 'local') return restoreLocalSnapshot(localBefore, localAfter);
+          if (movedFrom) {
+            await API.moveEvent({
+              calendarId,
+              eventId: updateId,
+              destination: movedFrom,
+              accountId: ev.accountId
+            });
+          }
           return assertApiOk(await API.update({
-            calendarId,
-            accountId: ev.accountId,
-            eventId: updateId,
+            calendarId: movedFrom || calendarId,
             patch: eventBody(before, {
               includeRecurrence: !ev.recurringEventId || seriesUpdate,
               includeReminders: !ev.recurringEventId || Boolean(before.reminders)
@@ -1986,7 +2033,10 @@
         await refreshEvents();
         setStatus('refreshed', API.store.events.length);
       } catch (err) {
-        setStatus('statusSyncFailed', String(err.message || err));
+        const msg = String(err.message || err);
+        if (isAuthExpiredError(err)) setStatus('statusAuthExpired');
+        else setStatus('statusSyncFailed', msg);
+        render();
       }
     });
 
@@ -2437,7 +2487,13 @@
 
     await API.refreshStatus();
     if (API.store.connected) {
-      try { await API.loadCalendars(); } catch (err) { setStatusText(String(err.message || err)); }
+      try {
+        await API.loadCalendars();
+      } catch (err) {
+        if (isAuthExpiredError(err)) setStatus('statusAuthExpired');
+        else setStatusText(String(err.message || err));
+        render();
+      }
       await refreshEvents();
     } else {
       render();
