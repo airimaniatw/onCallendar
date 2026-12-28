@@ -5,6 +5,8 @@
 
 [中文](#%E4%B8%AD%E6%96%87) | [English](#english)
 
+<img src="assets/readme/99-oncallendar.jpg">
+
 ## 中文
 
 ### 這是什麼
@@ -88,29 +90,29 @@
 
 ### 安裝方式
 
-Release 提供兩種包，依需求選一種即可：
+Release 提供兩種包，依需求選一種即可（檔名與實際版本以各 Release 資產為準）：
 
-* **免安裝執行檔（`onCallendar 1.1.0.exe`，Windows x64 portable，約 71 MB）**：免裝 Node.js、免跑 `npm install`，下載後直接雙擊啟動。
+* **免安裝執行檔（`onCallendar <版本>.exe`，Windows x64 portable，約 71 MB）**：免裝 Node.js、免跑 `npm install`，下載後直接雙擊啟動。
 
-* **原始碼壓縮包（`onCallendar-v1.1.0-source.7z`，約 224 KB）**：不含 `node_modules` 與 Electron 執行檔，需自行安裝相依套件後啟動。
+* **原始碼壓縮包（`onCallendar-v<版本>-source.7z`，約 224 KB）**：不含 `node_modules` 與 Electron 執行檔，需自行安裝相依套件後啟動。
 
 * **途徑 A（自己會裝 Node.js、會用命令提示字元跑 npm）**
 
-  1. 下載並解壓 `onCallendar-v1.1.0-source.7z`。
+  1. 下載並解壓該版本的 `onCallendar-v<版本>-source.7z`。
   2. 安裝 Node.js LTS（含 `npm`）。
   3. 在解壓資料夾執行 `npm install`。
   4. 啟動：執行 `npm start`（或雙擊 `onCallendar.vbs`）。需要自建安裝包可跑 `npm run dist:win` 或 `npm run dist:mac`。
 
 * **途徑 B（不懂途徑 A 在說什麼、只想按兩下安裝，之後用正常入口開啟）**
 
-  1. 下載並解壓 `onCallendar-v1.1.0-source.7z`。
+  1. 下載並解壓該版本的 `onCallendar-v<版本>-source.7z`。
   2. 雙擊 `install-deps.bat` 安裝相依套件（若缺 Node.js 會嘗試用 `winget` 裝 Node.js LTS；裝完後再雙擊一次 `install-deps.bat` 完成套件安裝）。
-  3. 日常啟動：雙擊 `onCallendar.vbs` 開啟行事曆（若封鎖 `winget` 或禁止安裝 Node.js，此原始碼包無法在該機啟動，請改用 `onCallendar 1.1.0.exe`）。
+  3. 日常啟動：雙擊 `onCallendar.vbs` 開啟行事曆（若封鎖 `winget` 或禁止安裝 Node.js，此原始碼包無法在該機啟動，請改用對應版本的 `onCallendar <版本>.exe`）。
 
 ### 程式體積
 
-* **免安裝執行檔（`onCallendar 1.1.0.exe`）**：約 **71 MB**（已內含 Electron 執行環境與 `app.asar`，首次解壓啟動會占部分暫存空間）。
-* **原始碼包（`onCallendar-v1.1.0-source.7z`）**：約 **224 KB**，不含 `node_modules` 與獨立 Electron 執行檔。
+* **免安裝執行檔（`onCallendar <版本>.exe`）**：約 **71 MB**（已內含 Electron 執行環境與 `app.asar`，首次解壓啟動會占部分暫存空間）。
+* **原始碼包（`onCallendar-v<版本>-source.7z`）**：約 **224 KB**，不含 `node_modules` 與獨立 Electron 執行檔。
 * **開發／依賴環境參考**：以 Electron 33 執行時實測，完成依賴安裝並啟動後總佔用約 **269 MB**（執行時約 268.04 MB，含 `electron.exe` 約 180 MB、`locales` 約 40 MB；應用本體約 0.57 MB），建議放在獨立工具資料夾而非系統桌面。
 
 ### 使用語言
@@ -131,7 +133,7 @@ Release 提供兩種包，依需求選一種即可：
 
 ### 已知限制
 
-* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境的機器請改用對應版本可攜執行檔（例如 `onCallendar 1.1.3.exe` 或最新 Release）。
+* 若下載原始碼包（`.7z`），首次使用需 Node.js、網路與 `npm install`；無開發環境的機器請改用對應版本可攜執行檔（請至 Releases 下載對應的 `onCallendar <版本>.exe`）。
 * 不支援直接拖曳調整事件時長（尚未定出不易誤觸的互動與防呆機制）。
 * 不提供 Google 原生未支援的「活動釘選」屬性。
 * 工具列僅支援呼叫，不提供獨立隱藏。
@@ -234,29 +236,29 @@ Ordered by everyday workflow:
 
 ### Installation
 
-Releases provide two distribution formats—pick whichever fits your setup:
+Releases provide two distribution formats—pick whichever fits your setup (exact filenames follow each release's assets):
 
-* **Portable executable (`onCallendar 1.1.0.exe`, Windows x64 portable, ~71 MB)**: No Node.js or `npm install` required; double-click to run.
+* **Portable executable (`onCallendar <version>.exe`, Windows x64 portable, ~71 MB)**: No Node.js or `npm install` required; double-click to run.
 
-* **Source archive (`onCallendar-v1.1.0-source.7z`, ~224 KB)**: Excludes `node_modules` and the Electron binary; install dependencies before launching.
+* **Source archive (`onCallendar-v<version>-source.7z`, ~224 KB)**: Excludes `node_modules` and the Electron binary; install dependencies before launching.
 
 * **Path A (Comfortable with Node.js and running `npm` in a terminal)**
 
-  1. Download and extract `onCallendar-v1.1.0-source.7z`.
+  1. Download and extract `onCallendar-v<version>-source.7z` for the target release.
   2. Install Node.js LTS (includes `npm`).
   3. Run `npm install` inside the extracted folder.
   4. Launch with `npm start` (or double-click `onCallendar.vbs`). To build installers locally, run `npm run dist:win` or `npm run dist:mac`.
 
 * **Path B (Just want double-click setup, then normal entry points)**
 
-  1. Download and extract `onCallendar-v1.1.0-source.7z`.
+  1. Download and extract `onCallendar-v<version>-source.7z` for the target release.
   2. Double-click `install-deps.bat` to install dependencies (if Node.js is missing, it tries `winget` for Node.js LTS; run `install-deps.bat` once more afterward to finish).
-  3. Daily launch: double-click `onCallendar.vbs` (if `winget` is blocked or Node.js installs are disallowed, use `onCallendar 1.1.0.exe` instead).
+  3. Daily launch: double-click `onCallendar.vbs` (if `winget` is blocked or Node.js installs are disallowed, use `onCallendar <version>.exe` for that release instead).
 
 ### Footprint
 
-* **Portable executable (`onCallendar 1.1.0.exe`)**: ~**71 MB** (bundles the Electron runtime and `app.asar`; first extraction/launch uses temporary disk space).
-* **Source archive (`onCallendar-v1.1.0-source.7z`)**: ~**224 KB**, excluding `node_modules` and a standalone Electron binary.
+* **Portable executable (`onCallendar <version>.exe`)**: ~**71 MB** (bundles the Electron runtime and `app.asar`; first extraction/launch uses temporary disk space).
+* **Source archive (`onCallendar-v<version>-source.7z`)**: ~**224 KB**, excluding `node_modules` and a standalone Electron binary.
 * **Dev / dependency reference**: Measured on Electron 33 after dependency install, total footprint is ~**269 MB** (~268.04 MB at runtime, including `electron.exe` ~180 MB and `locales` ~40 MB; app code ~0.57 MB). Keep it in a dedicated tools folder rather than on the desktop.
 
 ### Tech Stack
@@ -277,7 +279,7 @@ Built with Electron plus JavaScript/HTML/CSS (decoupled main process, preload br
 
 ### Known Limitations
 
-* Source archives (`.7z`) require Node.js, network access, and `npm install` on first run; on machines without a development environment, use the matching portable build (for example, `onCallendar 1.1.2.exe` or the latest release).
+* Source archives (`.7z`) require Node.js, network access, and `npm install` on first run; on machines without a development environment, use the matching portable build from Releases (`onCallendar <version>.exe`).
 * Dragging events to resize their duration is not supported yet (an accidental-edit guard and interaction spec are still pending).
 * Event pinning is not available because Google Calendar does not natively support it.
 * The toolbar can only be summoned, not hidden independently.
